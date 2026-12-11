@@ -5,6 +5,7 @@
 package fm
 
 import (
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -41,23 +42,25 @@ type app struct {
 	preview *plan               // a drag's or an ask's plan, drawn in its panes
 	asking  bool                // the preview waits for Enter
 	field   *rowField           // a rename or mkdir typed in its row
-	view    *viewer             // F3, over the whole screen
+	view    *viewer             // F3, over the other pane
 	edit    *editor             // F4, over the other pane
 	help    *tui.ViewportScroll // F1, nil while closed
 	job     *job
 	toast   tui.ToastState
-	find    *finder   // the type-ahead's box, nil while closed
-	leaving bool      // a quit was asked once over unsaved changes
-	here    bool      // the quit leaves the shell where fm started it
-	looked  time.Time // when the panes and the viewer last looked at their files
+	find    *finder              // the type-ahead's box, nil while closed
+	leaving bool                 // a quit was asked once over unsaved changes
+	here    bool                 // the quit leaves the shell where fm started it
+	looked  time.Time            // when the panes and the viewer last looked at their files
+	names   map[[2]uint32]string // user:group by owner and group
 
 	geom geometry
 	fast atomic.Bool // the clock ticks at tickFast
 }
 
-// Run draws two panes on term, showing left and right, until the user quits;
-// it Inits term and Finis it before it returns the directory the user left in
-// the active pane, "" for a quit that leaves the shell where it was
+// Run draws two panes on term, showing left and right, each a directory or a
+// file, whose directory a pane shows with the cursor on it, until the user
+// quits; it Inits term and Finis it before it returns the directory the user
+// left in the active pane, "" for a quit that leaves the shell where it was
 func Run(term terminal.Terminal, left, right string) (string, error) {
 	a, err := newApp(term, left, right)
 	if err != nil {
@@ -89,9 +92,13 @@ func Run(term terminal.Terminal, left, right string) (string, error) {
 
 func newApp(term terminal.Terminal, left, right string) (*app, error) {
 	a := &app{term: term}
-	for i, dir := range []string{left, right} {
+	for i, path := range []string{left, right} {
+		dir, keep := path, ""
+		if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+			dir, keep = filepath.Dir(path), filepath.Base(path)
+		}
 		a.panes[i] = &pane{sel: map[string]bool{}}
-		if err := a.panes[i].load(dir, ""); err != nil {
+		if err := a.panes[i].load(dir, keep); err != nil {
 			return nil, err
 		}
 	}
@@ -136,7 +143,8 @@ func (a *app) handle(ev terminal.Event) {
 			a.key(ev)
 		}
 	}
-	a.fast.Store(a.job != nil || a.g.kind != gestureNone || a.toast.Visible || a.find != nil)
+	a.follow()
+	a.fast.Store(a.job != nil || a.g.kind != gestureNone || a.toast.Visible || a.find != nil || a.view != nil && a.view.want != "")
 }
 
 func (a *app) onTick() {
@@ -152,6 +160,7 @@ func (a *app) onTick() {
 	if a.find != nil && time.Since(a.find.at) >= findLapse+findFade {
 		a.find = nil
 	}
+	a.quick()
 	if time.Since(a.looked) >= tickIdle {
 		a.looked = time.Now()
 		a.watch()
@@ -174,11 +183,19 @@ func (a *app) cmdQuitHere(ev terminal.Event) {
 	a.here = a.quit
 }
 
-// cmdQuit quits, once more where the editor holds unsaved changes
+// cmdQuit quits, once more where the editor or the viewer holds unsaved
+// changes
 func (a *app) cmdQuit(terminal.Event) {
-	if a.edit != nil && a.edit.dirty && !a.leaving {
+	unsaved := ""
+	switch {
+	case a.edit != nil && a.edit.changed():
+		unsaved = a.edit.path
+	case a.view != nil && a.view.hx != nil && a.view.hx.dirty():
+		unsaved = a.view.path
+	}
+	if unsaved != "" && !a.leaving {
 		a.leaving = true
-		a.say(tui.ToastWarning, "Unsaved changes in "+filepath.Base(a.edit.path)+": quit again to leave them")
+		a.say(tui.ToastWarning, "Unsaved changes in "+filepath.Base(unsaved)+": quit again to leave them")
 		return
 	}
 	a.stop()

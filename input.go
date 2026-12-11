@@ -42,12 +42,12 @@ var (
 	browseKeys = []binding{
 		{fkey: 1, label: "Help", help: "these keys", run: (*app).cmdHelp},
 		{fkey: 2, label: "Rename", help: "rename the entry under the cursor, in its row", run: (*app).cmdRename},
-		{fkey: 3, label: "View", help: "view the file, text or hex, and its statistics", run: (*app).cmdView},
-		{fkey: 4, label: "Edit", help: "edit the file in the other pane", run: (*app).cmdEdit},
+		{fkey: 3, label: "View", help: "view the file in the other pane: text, hex, an image, its statistics", run: (*app).cmdView},
+		{fkey: 4, label: "Edit", help: "edit the file in the other pane, a binary one in hex", run: (*app).cmdEdit},
 		{fkey: 5, label: "Copy", help: "copy the selection to the other pane", run: (*app).cmdCopy},
 		{fkey: 6, label: "Move", help: "move the selection to the other pane", run: (*app).cmdMove},
 		{fkey: 7, label: "Mkdir", help: "make a directory", run: (*app).cmdMkdir},
-		{fkey: 8, label: "Delete", help: "delete the selection", run: (*app).cmdDelete},
+		{fkey: 8, label: "Delete", keys: []chord{key(terminal.KeyDelete)}, help: "delete the selection", run: (*app).cmdDelete},
 		{fkey: 9, label: "Sort", help: "sort by name, size or time", run: (*app).cmdSort},
 		{fkey: 10, label: "Diff", help: "select what the other pane lacks or holds older", run: (*app).cmdDiff},
 		{keys: []chord{key(terminal.KeyUp), key(terminal.KeyDown), key(terminal.KeyPageUp),
@@ -57,37 +57,43 @@ var (
 		{keys: []chord{key(terminal.KeyEnter)}, help: "enter a directory, view a file", run: (*app).cmdOpen},
 		{keys: []chord{key(terminal.KeyRight)}, help: "into the directory under the cursor", run: (*app).cmdInto},
 		{keys: []chord{key(terminal.KeyLeft), key(terminal.KeyBackspace)}, help: "the parent directory", run: (*app).cmdParent},
-		{keys: []chord{key(terminal.KeyTab)}, help: "the other pane", run: (*app).cmdSwitch},
+		{keys: []chord{key(terminal.KeyTab)}, help: "the other pane, or the viewer over it", run: (*app).cmdSwitch},
 		{keys: []chord{char(' ')}, help: "select or unselect the entry under the cursor", run: (*app).cmdToggle},
 		{keys: []chord{key(terminal.KeyInsert), key(terminal.KeyCtrlT)}, help: "select or unselect, and step down", run: (*app).cmdMark},
 		{keys: []chord{key(terminal.KeyCtrlA)}, help: "select all", run: (*app).cmdAll},
 		{keys: []chord{char('*')}, help: "invert the selection", run: (*app).cmdInvert},
 		{keys: []chord{key(terminal.KeyEscape)}, help: "cancel the job, or clear the selection", run: (*app).cmdEscape},
 		{keys: []chord{{key: terminal.KeyRune, r: '.', mod: terminal.ModAlt}}, help: "show or hide dot files", run: (*app).cmdHidden},
+		{keys: []chord{char('~')}, help: "the home directory", run: (*app).cmdHome},
 		{keys: []chord{key(terminal.KeyCtrlU)}, help: "swap the panes", run: (*app).cmdSwap},
 		{keys: []chord{key(terminal.KeyCtrlR)}, help: "read both directories again", run: (*app).cmdReload},
 	}
 	viewKeys = []binding{
 		{fkey: 1, label: "Help", help: "these keys", run: (*app).cmdHelp},
-		{fkey: 3, label: "Close", keys: []chord{key(terminal.KeyEscape), char('q')}, help: "close the viewer", run: (*app).cmdCloseView},
-		{fkey: 4, label: "Edit", help: "edit the file in the other pane", run: (*app).cmdViewEdit},
+		{fkey: 2, label: "Save", keys: []chord{key(terminal.KeyCtrlS)}, help: "write the bytes changed in hex into the file", run: (*app).cmdSaveView},
+		{fkey: 3, label: "Close", keys: []chord{key(terminal.KeyEscape), char('q')}, help: "close the viewer; twice over changed bytes", run: (*app).cmdCloseView},
+		{fkey: 4, label: "Edit", help: "edit the file instead", run: (*app).cmdViewEdit},
 		{fkey: 5, label: "Reload", help: "read the file again; it is also read again as it changes", run: (*app).cmdReloadView},
-		{fkey: 6, label: "Hex", help: "text or hex", run: (*app).cmdHex},
+		{fkey: 6, label: "Hex", help: "the bytes in hex, which typing changes; again, the text or the image", run: (*app).cmdHex},
 		{fkey: 7, label: "Search", keys: []chord{char('/')}, help: "search text, or bytes in hex as 0a1b", run: (*app).cmdSearch},
+		{fkey: 8, label: "Info", help: "the file's statistics", run: (*app).cmdInfo},
+		{keys: []chord{key(terminal.KeyTab)}, help: "the keys to the list, where the viewer shows the file under the cursor", run: (*app).cmdViewFocus},
 		{keys: []chord{char('n'), char('N')}, help: "the next or the previous match", run: (*app).cmdMatch},
+		{keys: []chord{char('+'), char('='), char('-'), char('0'), char('f')}, help: "zoom an image in or out, to 1:1, or to fit", run: (*app).cmdZoom},
 		{keys: []chord{key(terminal.KeyUp), key(terminal.KeyDown), key(terminal.KeyLeft), key(terminal.KeyRight),
 			key(terminal.KeyPageUp), key(terminal.KeyPageDown), key(terminal.KeyHome), key(terminal.KeyEnd)},
-			help: "move through the file", run: (*app).cmdViewMove},
+			help: "move through the file, pan an image", run: (*app).cmdViewMove},
 	}
 	editKeys = []binding{
 		{fkey: 1, label: "Help", help: "these keys", run: (*app).cmdHelp},
 		{fkey: 2, label: "Save", keys: []chord{key(terminal.KeyCtrlS)}, help: "save", run: (*app).cmdSave},
 		{fkey: 4, label: "Close", keys: []chord{key(terminal.KeyEscape)}, help: "close; twice over unsaved changes", run: (*app).cmdCloseEdit},
-		{keys: []chord{key(terminal.KeyTab)}, help: "a tab", run: (*app).cmdTab},
+		{fkey: 6, label: "Hex", help: "the text as bytes in hex, and back", run: (*app).cmdEditHex},
+		{keys: []chord{key(terminal.KeyTab)}, help: "a tab; in hex, the column typed in", run: (*app).cmdTab},
 	}
 )
 
-// mouseHelp and findHelp are the help's parts that are no key's
+// mouseHelp, findHelp and hexHelp are the help's parts that are no binding's
 var (
 	mouseHelp = [][2]string{
 		{"click", "the entry alone; twice opens it"},
@@ -95,6 +101,7 @@ var (
 		{"Ctrl+click, middle click", "select or unselect one entry"},
 		{"Shift+click, right click", "select from the last entry selected"},
 		{"drag the selection", "to the other pane: move; with Ctrl, copy, until the release"},
+		{"the viewer", "click it for its keys; wheel scrolls, with Ctrl zooms an image"},
 		{"back, forward buttons", "the parent directory, and back down"},
 		{"a pane's path", "click a directory in it to go there"},
 		{"wheel, scrollbar", "scroll"},
@@ -105,12 +112,18 @@ var (
 		{"↑ ↓", "the previous or the next name it starts"},
 		{"Enter, Esc", "open the name found, or close the box"},
 	}
+	hexHelp = [][2]string{
+		{"0-9 a-f", "set the nibble under the cursor, and step on"},
+		{"Shift+Tab, a click", "type characters in the text column, or hex again"},
+		{"Backspace", "put the byte before back as it was"},
+		{"F2", "write the changed bytes, orange, into the file"},
+	}
 )
 
 // table is the bindings of the mode on screen
 func (a *app) table() []binding {
 	switch {
-	case a.view != nil:
+	case a.view != nil && a.view.focused:
 		return viewKeys
 	case a.edit != nil:
 		return editKeys
@@ -158,7 +171,7 @@ func (a *app) key(ev terminal.Event) {
 	switch {
 	case a.help != nil:
 		a.helpKey(ev)
-	case a.view != nil:
+	case a.view != nil && a.view.focused:
 		a.viewKey(ev)
 	case a.edit != nil:
 		a.editKey(ev)
@@ -181,9 +194,9 @@ func (a *app) paste(text string) {
 	switch {
 	case a.field != nil:
 		a.field.tf.Paste(text)
-	case a.view != nil && a.view.search != nil:
+	case a.view != nil && a.view.focused && a.view.search != nil:
 		a.view.search.Paste(text)
-	case a.edit != nil:
+	case a.edit != nil && a.edit.hx == nil:
 		a.edit.st.InsertString(text)
 		a.edit.dirty = true
 	case a.find != nil:
@@ -333,7 +346,7 @@ func (a *app) mouse(ev terminal.Event) {
 			}
 		}
 		return
-	case a.view != nil:
+	case a.view != nil && (in(a.geom.box[a.view.pane], ev.MouseX, ev.MouseY) || a.g.kind == gestureScroll && a.g.pane == a.view.pane):
 		a.viewMouse(ev)
 		return
 	}
@@ -347,7 +360,7 @@ func (a *app) mouse(ev terminal.Event) {
 		case terminal.MouseBtnWheelDown:
 			a.wheel(ev, 3)
 		case terminal.MouseBtnBack, terminal.MouseBtnForward:
-			if i := a.paneAt(ev.MouseX, ev.MouseY); i >= 0 && a.edit == nil {
+			if i := a.paneAt(ev.MouseX, ev.MouseY); i >= 0 && a.edit == nil && a.view == nil {
 				a.active = i
 				if ev.MouseBtn == terminal.MouseBtnBack {
 					a.cmdParent(ev)
@@ -384,6 +397,9 @@ func (a *app) press(ev terminal.Event) {
 	}
 	if a.edit != nil {
 		return
+	}
+	if a.view != nil {
+		a.view.focused = false
 	}
 	a.active = i
 	p := a.panes[i]
@@ -454,6 +470,7 @@ func (a *app) dragTo(ev terminal.Event) {
 			return
 		}
 		g.kind = gestureDrag
+		a.uncover()
 		fallthrough
 	case gestureDrag:
 		a.aim(ev)

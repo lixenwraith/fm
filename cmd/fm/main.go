@@ -1,6 +1,7 @@
 // Command fm is a two-pane file manager in the terminal it runs in or, with -g,
-// in a desktop window of its own; fm [-g] [left [right]]. Its output caught, as
-// by cd "$(fm)", is the directory its quit leaves the shell in.
+// in a desktop window of its own; fm [-g] [left [right]], more arguments
+// ignored. Its output caught, as by cd "$(fm)", is the directory its quit
+// leaves the shell in.
 package main
 
 import (
@@ -25,30 +26,21 @@ func main() {
 	gui := flag.Bool("g", windowByDefault, "")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: fm [-g] [left [right]]\n\n"+
-			"Two panes, left and right, on the current directory where none is named.\n"+
+			"Two panes, left and right, each on a directory, or on a file's with the cursor on it;\n"+
+			"on the current directory where none is named. More arguments are ignored.\n"+
 			"  -g  run in a desktop window rather than the terminal (-g=false: the terminal)\n\n"+
 			"cd \"$(fm)\" leaves the shell in the active pane's directory at Ctrl+Q, where it was at Ctrl+C.")
 	}
 	flag.Parse()
-	if flag.NArg() > 2 {
-		flag.Usage()
-		os.Exit(2)
-	}
 	start, err := os.Getwd()
 	if err != nil {
 		fail(err.Error())
 	}
-	dirs := []string{".", ""}
-	copy(dirs, flag.Args())
-	if dirs[1] == "" {
-		dirs[1] = dirs[0]
-	}
-	for i, d := range dirs {
-		abs, err := filepath.Abs(d)
-		if err != nil {
+	paths := []string{start, start}
+	for i, arg := range flag.Args()[:min(flag.NArg(), 2)] {
+		if paths[i], err = filepath.Abs(arg); err != nil {
 			fail(err.Error())
 		}
-		dirs[i] = abs
 	}
 
 	var term terminal.Terminal
@@ -90,7 +82,7 @@ func main() {
 			}
 		}
 	}()
-	dir, err := fm.Run(term, dirs[0], dirs[1])
+	dir, err := fm.Run(term, paths[0], paths[1])
 	close(done)
 	if err != nil {
 		fail(err.Error())
