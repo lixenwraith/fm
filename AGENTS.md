@@ -28,8 +28,11 @@ desktop window. [doc/design.md](doc/design.md) says how it works and why, and
 - The root package is the program over a `terminal.Terminal`, whichever host draws
   it. `cmd/fm` reads the flags and the signals and picks the host; its `gui.go`
   alone imports the window.
-- Per-kind tables: `bindings` (a row a command: its keys, F-key, label and help),
-  `sorts` (a row an order) and `marks` (a row a mark of the preview).
+- Per-kind tables: the bindings of each mode (`browseKeys`, `viewKeys`,
+  `editKeys`, `globalKeys`: a row a command, its keys, F-key, label and help),
+  which the dispatch, the F-key bar and the help all read; `sorts` (a row an
+  order), `marks` (a row a mark of the preview) and `ops` (a row an operation's
+  words).
 
 ## Platforms
 
@@ -38,8 +41,8 @@ desktop window. [doc/design.md](doc/design.md) says how it works and why, and
   build opens it by default, the `fm_nogui` build leaves it out). A difference a
   host forces is documented in `doc/design.md` (Hosts).
 - True color only: one palette, no 256-color, 16-color or monochrome theme.
-- A file operation never follows a symlink: it copies, moves or deletes the link
-  itself, and writes nothing outside the paths acted on.
+- A copy, move or delete never follows a symlink: it acts on the link itself, and
+  writes nothing outside the paths acted on. F4 edits the file a link points to.
 
 ## Data
 
