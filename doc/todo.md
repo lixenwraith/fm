@@ -1,0 +1,21 @@
+# To do
+
+What fm owes, an item a gap, with the smallest change that would close it.
+
+- **Drop into a directory.** A drop lands in the other pane's directory alone. A
+  release over a directory's row could land in it: the plan's `dst` becomes
+  that row's path, and the preview marks the row.
+- **Link times.** A copied link takes the copy's time; keeping the source's
+  needs `lutimes`, which the standard library lacks (`unix.Lutimes` in
+  `golang.org/x/sys`, outside the imports fm allows itself).
+- **Trash.** F8 deletes outright. A move into the XDG trash (`files/` and a
+  `.trashinfo` under the user's data directory) would make it undoable there.
+- **Watching.** A pane polls its directory's mtime once a second; inotify or
+  kqueue would see a change at once.
+- **Editor.** No undo, no search, and a tab shows as one cell: `tui`'s
+  `EditorState` has none of them.
+- **Colors.** True color alone; a 256-color and a 16-color palette would follow
+  `tui.ThemeFor`.
+- **Desktop entry.** `fm-gui` has no `.desktop` file or icon to install.
+- **Settings.** The sort, the dot files and the window's size are not kept
+  between runs.
