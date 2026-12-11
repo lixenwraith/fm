@@ -17,8 +17,10 @@ const (
 	tickFast    = 100 * time.Millisecond // while a job, a gesture or a toast moves
 	tickIdle    = time.Second            // otherwise, often enough to see a directory change
 	doubleClick = 400 * time.Millisecond
-	findLapse   = time.Second // a pause that starts the type-ahead's word anew
-	toastTicks  = 30          // fast ticks a toast stays
+	findLapse   = 1500 * time.Millisecond // the find box stays this long after a key,
+	findFade    = 500 * time.Millisecond  // then blinks this long, a state a blink, and goes
+	findBlink   = 100 * time.Millisecond
+	toastTicks  = 30 // fast ticks a toast stays
 )
 
 // app is the program's state, which Run's goroutine alone reads and writes; a
@@ -44,28 +46,32 @@ type app struct {
 	help    *tui.ViewportScroll // F1, nil while closed
 	job     *job
 	toast   tui.ToastState
-	find    string    // the type-ahead's letters
-	findAt  time.Time // when the last one came
+	find    *finder   // the type-ahead's box, nil while closed
 	leaving bool      // a quit was asked once over unsaved changes
-	looked  time.Time // when the panes last looked at their directories
+	here    bool      // the quit leaves the shell where fm started it
+	looked  time.Time // when the panes and the viewer last looked at their files
 
 	geom geometry
 	fast atomic.Bool // the clock ticks at tickFast
 }
 
-// Run draws two panes on term, showing left and right, until the user quits; it
-// Inits term and Finis it before it returns
-func Run(term terminal.Terminal, left, right string) error {
+// Run draws two panes on term, showing left and right, until the user quits;
+// it Inits term and Finis it before it returns the directory the user left in
+// the active pane, "" for a quit that leaves the shell where it was
+func Run(term terminal.Terminal, left, right string) (string, error) {
 	a, err := newApp(term, left, right)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := term.Init(); err != nil {
-		return err
+		return "", err
 	}
 	defer term.Fini()
 	_ = term.SetMouseMode(terminal.MouseModeClick | terminal.MouseModeDrag)
 	_ = term.SetPasteMode(true)
+	// Releases, where the terminal's key protocol has them, bring a lone Ctrl
+	// into a drag
+	_ = term.SetKeyReport(terminal.KeyReportReleases, terminal.KeySourceProtocol)
 	stop := make(chan struct{})
 	defer close(stop)
 	go a.tick(stop)
@@ -75,7 +81,10 @@ func Run(term terminal.Terminal, left, right string) error {
 		term.Flush(a.cells, a.w, a.h)
 		a.handle(term.PollEvent())
 	}
-	return nil
+	if a.here {
+		return "", nil
+	}
+	return a.panes[a.active].dir, nil
 }
 
 func newApp(term terminal.Terminal, left, right string) (*app, error) {
@@ -127,7 +136,7 @@ func (a *app) handle(ev terminal.Event) {
 			a.key(ev)
 		}
 	}
-	a.fast.Store(a.job != nil || a.g.kind != gestureNone || a.toast.Visible)
+	a.fast.Store(a.job != nil || a.g.kind != gestureNone || a.toast.Visible || a.find != nil)
 }
 
 func (a *app) onTick() {
@@ -138,11 +147,17 @@ func (a *app) onTick() {
 		a.finish()
 	}
 	if a.g.kind == gesturePaint {
-		a.paint(a.g.py) // a pointer held past the list's edge keeps it scrolling
+		a.paint() // a pointer held past the list's edge keeps it scrolling
+	}
+	if a.find != nil && time.Since(a.find.at) >= findLapse+findFade {
+		a.find = nil
 	}
 	if time.Since(a.looked) >= tickIdle {
 		a.looked = time.Now()
 		a.watch()
+		if a.view != nil {
+			a.view.watch()
+		}
 	}
 }
 
@@ -150,6 +165,13 @@ func (a *app) say(sev tui.ToastSeverity, msg string) {
 	o := tui.DefaultToastOpts(msg, sev)
 	o.Position, o.Style = tui.ToastBottomRight, tui.ToastStyleRounded
 	a.toast.Show(o, toastTicks)
+}
+
+// cmdQuitHere quits as cmdQuit does, leaving the shell where it was
+func (a *app) cmdQuitHere(ev terminal.Event) {
+	a.here = true
+	a.cmdQuit(ev)
+	a.here = a.quit
 }
 
 // cmdQuit quits, once more where the editor holds unsaved changes

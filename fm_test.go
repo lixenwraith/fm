@@ -79,8 +79,8 @@ func TestPressAndDragSelectTheRowsPassed(t *testing.T) {
 	}
 }
 
-// Ctrl+click adds one row or takes it away; Shift+click and a right click add
-// the rows from the last one clicked, in the pane's order, to the selection
+// Ctrl+click and a middle click add one row or take it away; Shift+click and a
+// right click add the rows from the last one selected, in the pane's order
 func TestModifiedClicksAddToTheSelection(t *testing.T) {
 	left := t.TempDir()
 	files(t, left, "a", "b", "c", "d", "e", "f")
@@ -98,7 +98,138 @@ func TestModifiedClicksAddToTheSelection(t *testing.T) {
 	a.tap(t, terminal.ModCtrl, 0, "a")
 	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnRight, 0, 0, "f")
 	if got := selection(p); got != "c d e f" {
-		t.Fatalf("after Ctrl+click on a and a right click on f, from a: %q", got)
+		t.Fatalf("after Ctrl+click on a and a right click on f, from c: %q", got)
+	}
+	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnMiddle, 0, 0, "d")
+	if got := selection(p); got != "c e f" {
+		t.Fatalf("after a middle click on d: %q", got)
+	}
+}
+
+// A modifier pressed or let go while the button is held counts as the reports
+// that follow carry it: Ctrl during a paint keeps what was selected before, and
+// a release in place with Ctrl unselects the row instead of keeping it alone
+func TestAModifierCountsFromWhenItIsHeld(t *testing.T) {
+	left := t.TempDir()
+	files(t, left, "a", "b", "c", "d", "e")
+	a := testApp(t, left, t.TempDir())
+	p := a.panes[0]
+	a.tap(t, 0, 0, "a")
+	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnLeft, 0, 0, "c")
+	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, 0, 0, "d")
+	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
+	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
+	if got := selection(p); got != "a c d" {
+		t.Fatalf("a paint that got Ctrl: %q", got)
+	}
+	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnLeft, 0, 0, "d")
+	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
+	if got := selection(p); got != "a c" {
+		t.Fatalf("a press on d let go with Ctrl: %q", got)
+	}
+}
+
+// The find box takes the keys that edit it, Backspace among them, so the pane
+// stays where it is; Up and Down step through the names it starts, and Esc
+// closes it at once
+func TestTheFindBoxKeepsItsKeys(t *testing.T) {
+	left := t.TempDir()
+	files(t, left, "alpha", "beta", "bravo", "charlie")
+	a := testApp(t, left, t.TempDir())
+	p, dir := a.panes[0], a.panes[0].dir
+	press := func(k terminal.Key, r rune) {
+		a.handle(terminal.Event{Type: terminal.EventKey, Key: k, Rune: r})
+	}
+	press(terminal.KeyRune, 'b')
+	press(terminal.KeyRune, 'r')
+	if e, _ := p.at(); e.name != "bravo" {
+		t.Fatalf("br finds %s", e.name)
+	}
+	press(terminal.KeyBackspace, 0)
+	press(terminal.KeyDown, 0)
+	if e, _ := p.at(); e.name != "bravo" || p.dir != dir || a.find == nil {
+		t.Fatalf("Backspace and Down: on %s in %s, box open %v", e.name, p.dir, a.find != nil)
+	}
+	press(terminal.KeyEscape, 0)
+	if a.find != nil || p.dir != dir {
+		t.Fatalf("Esc leaves the box open %v, in %s", a.find != nil, p.dir)
+	}
+}
+
+// A transfer's target lists the entries the plan leaves as they are first, and
+// the plan's rows after them
+func TestTheTargetListsThePlanAfterItsEntries(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	files(t, left, "new", "same")
+	files(t, right, "a", "same", "z")
+	a := testApp(t, left, right)
+	a.cmdAll(terminal.Event{})
+	a.cmdCopy(terminal.Event{})
+	items := a.targetRows(a.preview, 40)
+	var signs []string
+	for _, it := range items {
+		signs = append(signs, strings.Fields(it.Text)[0])
+	}
+	if got := strings.Join(signs, " "); got != ".. a z >> -- >>" {
+		t.Fatalf("rows lead with %q", got)
+	}
+}
+
+// A click on a directory of a pane's path goes up to it, and the forward
+// button comes back down the way it went, a level a press
+func TestThePathAndForwardWalkTheWayUpAndBack(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "b", "c")
+	files(t, root, "b/c/")
+	a := testApp(t, deep, t.TempDir())
+	p := a.panes[0]
+	shown := []rune(a.geom.path[0])
+	x := len(shown) - len("b/c") // the b of b/c
+	a.handle(terminal.Event{Type: terminal.EventMouse, MouseAction: terminal.MouseActionPress, MouseBtn: terminal.MouseBtnLeft,
+		MouseX: a.geom.title[0].X + x, MouseY: a.geom.title[0].Y})
+	if p.dir != filepath.Join(root, "b") {
+		t.Fatalf("the click on b goes to %s", p.dir)
+	}
+	a.cmdParent(terminal.Event{})
+	for _, want := range []string{filepath.Join(root, "b"), deep} {
+		a.forward(p)
+		if p.dir != want {
+			t.Fatalf("forward goes to %s, want %s", p.dir, want)
+		}
+	}
+}
+
+// A viewer showing its file's end follows the file as it grows
+func TestAViewerAtTheEndFollowsItsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte(strings.Repeat("line\n", 30)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := openViewer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.rows = 10
+	v.top = len(v.lines) - v.rows
+	if err := os.WriteFile(path, []byte(strings.Repeat("line\n", 50)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if v.top != len(v.lines)-v.rows {
+		t.Fatalf("top %d of %d lines", v.top, len(v.lines))
+	}
+}
+
+// A size fits the four cells of its column, from bytes to exabytes
+func TestASizeFitsFourCells(t *testing.T) {
+	for n := int64(1); n > 0 && n < 1<<62; n = n*3/2 + 1 {
+		for _, m := range []int64{n, n - 1, n + 1} {
+			if s := human(m); len(s) > 4 {
+				t.Fatalf("%d is %q", m, s)
+			}
+		}
 	}
 }
 
@@ -291,9 +422,9 @@ func TestCopyAndMoveLeaveTheTreesThePlanSays(t *testing.T) {
 
 var testTime = time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// Compare selects on each side what the other lacks and each file later than
+// Diff selects on each side what the other lacks and each file later than
 // its namesake there
-func TestCompareSelectsWhatIsMissingOrNewer(t *testing.T) {
+func TestDiffSelectsWhatIsMissingOrNewer(t *testing.T) {
 	left, right := t.TempDir(), t.TempDir()
 	files(t, left, "only-left", "same", "newer", "both/")
 	files(t, right, "only-right", "same", "newer", "both/")
@@ -308,7 +439,7 @@ func TestCompareSelectsWhatIsMissingOrNewer(t *testing.T) {
 		}
 	}
 	a := testApp(t, left, right)
-	a.cmdCompare(terminal.Event{})
+	a.cmdDiff(terminal.Event{})
 	if l, r := selection(a.panes[0]), selection(a.panes[1]); l != "newer only-left" || r != "only-right" {
 		t.Fatalf("left %q, right %q", l, r)
 	}
