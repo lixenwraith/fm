@@ -127,9 +127,9 @@ func (a *app) drawPane(r tui.Region, i int) {
 	if target {
 		border = th.yellow
 	}
-	inner := r.Pane(tui.PaneOpts{Title: tui.TruncateLeft(p.dir, max(1, r.W-16)), Border: tui.LineRounded,
-		BorderFg: border, TitleFg: title, Bg: th.bg})
-	a.geom.box[i] = r
+	shown := tui.TruncateLeft(p.dir, max(1, r.W-16))
+	inner := r.Pane(tui.PaneOpts{Title: shown, Border: tui.LineRounded, BorderFg: border, TitleFg: title, Bg: th.bg})
+	a.geom.box[i], a.geom.title[i], a.geom.path[i] = r, r.Sub(3, 0, tui.RuneLen(shown), 1), shown
 	if inner.W < 8 || inner.H < 2 {
 		return
 	}
@@ -142,7 +142,7 @@ func (a *app) drawPane(r tui.Region, i int) {
 	bar := inner.Sub(inner.W-1, 0, 1, inner.H-1)
 	a.geom.list[i], a.geom.bar[i] = list, bar
 	items, cursor, field := a.rows(i, list.W-1)
-	off := 0
+	off := max(0, len(items)-list.H) // a target shows its end, where the plan's rows are
 	if !target {
 		p.scroll.SetVisible(list.H)
 		p.scroll.SetTotal(len(items))
@@ -169,8 +169,9 @@ func (a *app) drawPane(r tui.Region, i int) {
 }
 
 // rows lays pane i out for the list, w cells wide: its entries, marked by what
-// an operation in hand does to them, or, as a transfer's target, the plan's rows
-// above the entries it leaves as they are. cursor and field are rows, -1 none.
+// an operation in hand does to them, or, as a transfer's target, the entries it
+// leaves as they are with the plan's rows after them. cursor and field are rows,
+// -1 for none.
 func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
 	p, pl := a.panes[i], a.preview
 	if pl != nil && pl.op != opDelete && pl.to == i {
@@ -207,19 +208,22 @@ func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
 	return items, cursor, field
 }
 
-// targetRows are a transfer's target: the parent row, then each entry the plan
-// brings, a replaced one red above its yellow successor, then the rest
+// targetRows are a transfer's target: the entries the plan leaves as they are,
+// then each one it brings, a replaced one red above its yellow successor
 func (a *app) targetRows(pl *plan, w int) []tui.ListItem {
-	p := a.panes[pl.to]
-	var items []tui.ListItem
-	if len(p.entries) > 0 && p.entries[0].name == up {
-		items = append(items, row(p.entries[0], markNone, false, nil, w))
-	}
 	touched := map[string]bool{}
 	for _, it := range pl.items {
 		if it.old.name != "" {
 			touched[it.name] = true
 		}
+	}
+	var items []tui.ListItem
+	for _, e := range a.panes[pl.to].entries {
+		if !touched[e.name] {
+			items = append(items, row(e, markNone, false, nil, w))
+		}
+	}
+	for _, it := range pl.items {
 		switch it.change {
 		case changeAdd:
 			items = append(items, row(it.entry, markAdd, false, pl, w))
@@ -231,16 +235,11 @@ func (a *app) targetRows(pl *plan, w int) []tui.ListItem {
 			items = append(items, row(it.entry, markSkip, false, pl, w))
 		}
 	}
-	for _, e := range p.entries {
-		if e.name != up && !touched[e.name] {
-			items = append(items, row(e, markNone, false, nil, w))
-		}
-	}
 	return items
 }
 
-// row is an entry's list item w cells wide: its sign, its name, and as room
-// allows its size or kind and its time
+// row is an entry's list item w cells wide: its sign and its name, and as room
+// allows its size or DIR in four cells and its time, short where room is short
 func row(e entry, m mark, selected bool, pl *plan, w int) tui.ListItem {
 	sign := "  "
 	if m != markNone {
@@ -250,26 +249,22 @@ func row(e entry, m mark, selected bool, pl *plan, w int) tui.ListItem {
 	}
 	size := human(e.size)
 	switch {
-	case m == markMerge:
-		size = "merge"
-	case m == markSkip:
-		size = "clash"
 	case e.name == up:
-		size = "UP--DIR"
+		size = "UP"
 	case e.dir:
-		size = "<DIR>"
+		size = "DIR"
 	}
-	name := e.name + suffix(e)
+	name := func(nw int) string { return tui.PadRight(tui.Truncate(e.name+suffix(e), nw), nw) }
 	var text string
 	switch {
-	case w >= 44:
-		nw := w - 3 - 21
-		text = fmt.Sprintf("%s %s %7s %12s", sign, tui.PadRight(tui.Truncate(name, nw), nw), size, when(e.mtime))
-	case w >= 20:
-		nw := w - 3 - 8
-		text = fmt.Sprintf("%s %s %7s", sign, tui.PadRight(tui.Truncate(name, nw), nw), size)
+	case w >= 29:
+		text = fmt.Sprintf("%s %s %4s %12s", sign, name(w-21), size, when(e.mtime))
+	case w >= 23:
+		text = fmt.Sprintf("%s %s %4s %6s", sign, name(w-15), size, whenShort(e.mtime))
+	case w >= 16:
+		text = fmt.Sprintf("%s %s %4s", sign, name(w-8), size)
 	default:
-		text = sign + " " + name
+		text = sign + " " + e.name + suffix(e)
 	}
 	it := tui.ListItem{Text: text, TextStyle: tui.Style{Fg: th.fg}}
 	switch {
@@ -309,6 +304,20 @@ func suffix(e entry) string {
 	return ""
 }
 
+// whenShort is a time in six cells: today's hour, this year's day, or the year
+func whenShort(t time.Time) string {
+	now := time.Now()
+	switch {
+	case t.IsZero():
+		return ""
+	case t.YearDay() == now.YearDay() && t.Year() == now.Year():
+		return t.Format("15:04")
+	case t.Year() == now.Year():
+		return t.Format("Jan _2")
+	}
+	return t.Format("2006")
+}
+
 func when(t time.Time) string {
 	switch {
 	case t.IsZero():
@@ -330,6 +339,7 @@ func (a *app) drawFoot(r tui.Region, i int) {
 			{Label: "replaced ", Value: strconv.Itoa(n[changeReplace]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
 			{Label: "merged ", Value: strconv.Itoa(n[changeMerge]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
 			{Label: "left out ", Value: strconv.Itoa(n[changeConflict] + n[changeInside]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.red, Attr: terminal.AttrBold}},
+			{Label: "free ", Value: human(int64(p.free)), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.fg}},
 		}, opts)
 		return
 	}
@@ -337,6 +347,7 @@ func (a *app) drawFoot(r tui.Region, i int) {
 	sections := []tui.BarSection{
 		{Value: fmt.Sprintf("%d dirs %d files", dirs, files), ValueStyle: tui.Style{Fg: th.dim}, Priority: 2},
 		{Value: human(size), ValueStyle: tui.Style{Fg: th.dim}, Priority: 1},
+		{Label: "free ", Value: human(int64(p.free)), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.dim}, Priority: 0},
 	}
 	if sel > 0 {
 		sections = append(sections, tui.BarSection{Label: "sel ", Value: fmt.Sprintf("%d, %s", sel, human(selSize)),
@@ -384,11 +395,9 @@ func (a *app) drawStatus(r tui.Region) {
 		text, fg = " Rename "+a.field.name+":  Enter renames, Esc keeps it", th.orange
 	case a.field != nil:
 		text, fg = " New directory:  Enter makes it, Esc cancels", th.green
-	case a.finding():
-		text, fg = " find: "+a.find, th.accent
-		if e, ok := a.panes[a.active].at(); !ok || !strings.HasPrefix(strings.ToLower(e.name), strings.ToLower(a.find)) {
-			text += "  (no match)"
-		}
+	case a.find != nil:
+		a.drawFind(r)
+		return
 	default:
 		if e, ok := a.panes[a.active].at(); ok && e.name != up {
 			a.drawEntry(r, e)
@@ -396,6 +405,22 @@ func (a *app) drawStatus(r tui.Region) {
 		}
 	}
 	r.Text(0, 0, tui.Truncate(text, r.W), fg, th.status, terminal.AttrBold)
+}
+
+// drawFind draws the find box, blinking from its lapse until it goes
+func (a *app) drawFind(r tui.Region) {
+	f := a.find
+	if since := time.Since(f.at); since >= findLapse && (since-findLapse)/findBlink%2 == 0 {
+		return
+	}
+	r.Text(0, 0, " find: ", th.accent, th.status, terminal.AttrBold)
+	st := tui.DefaultTextFieldStyle()
+	st.TextFg, st.TextBg, st.CursorFg, st.CursorBg = th.fg, th.status, th.status, th.fg
+	fw := max(1, min(40, r.W-20))
+	r.Sub(7, 0, fw, 1).TextField(f.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true, Style: st})
+	if e, ok := a.panes[a.active].at(); !ok || !strings.HasPrefix(strings.ToLower(e.name), strings.ToLower(f.tf.Value())) {
+		r.Text(8+fw, 0, "no match", th.red, th.status, terminal.AttrNone)
+	}
 }
 
 func (a *app) drawEntry(r tui.Region, e entry) {
@@ -443,9 +468,9 @@ func (a *app) drawKeys(r tui.Region) {
 	for n := 1; n <= 10; n++ {
 		x0, x1 := (n-1)*r.W/10, n*r.W/10
 		num := strconv.Itoa(n)
-		r.Text(x0, 0, num, th.keyNum, th.bar, terminal.AttrBold)
+		r.Text(x0, 0, num+" ", th.keyNum, th.bar, terminal.AttrBold)
 		if labels[n] != "" {
-			label := r.Sub(x0+len(num), 0, x1-x0-len(num), 1)
+			label := r.Sub(x0+len(num)+1, 0, x1-x0-len(num)-1, 1)
 			label.Fill(th.keyBg)
 			label.Text(0, 0, tui.Truncate(labels[n], label.W), th.keyFg, th.keyBg, terminal.AttrNone)
 		}
@@ -467,9 +492,15 @@ func (a *app) drawHelp(root tui.Region) {
 		}
 		lines = append(lines, line{})
 	}
-	lines = append(lines, line{text: "Mouse"})
-	for _, m := range mouseHelp {
-		lines = append(lines, line{keys: m[0], text: m[1]})
+	for _, part := range []struct {
+		title string
+		pairs [][2]string
+	}{{"Finding", findHelp}, {"Mouse", mouseHelp}} {
+		lines = append(lines, line{text: part.title})
+		for _, m := range part.pairs {
+			lines = append(lines, line{keys: m[0], text: m[1]})
+		}
+		lines = append(lines, line{})
 	}
 	box := tui.Center(root, min(84, root.W-4), min(len(lines)+2, root.H-2))
 	inner := box.Modal(tui.ModalOpts{Title: "fm keys", Hint: "any key closes", Border: tui.LineRounded,
@@ -529,20 +560,21 @@ func chordName(c chord) string {
 	return b.String()
 }
 
-// human is a size in at most four characters and a unit
+// human is a size in four cells at most: the bytes under 1000, else K, M, G, T,
+// P or E of 1024 each, with a tenth under 10
 func human(n int64) string {
-	if n < 1024 {
+	if n < 1000 {
 		return strconv.FormatInt(n, 10)
 	}
-	f, unit := float64(n), 0
-	for f >= 1024 && unit < 5 {
+	f, unit := float64(n)/1024, 0
+	for f >= 999.5 && unit < 5 {
 		f /= 1024
 		unit++
 	}
-	if f < 10 {
-		return fmt.Sprintf("%.1f%c", f, "KMGTPE"[unit-1])
+	if f < 9.95 {
+		return fmt.Sprintf("%.1f%c", f, "KMGTPE"[unit])
 	}
-	return fmt.Sprintf("%.0f%c", f, "KMGTPE"[unit-1])
+	return fmt.Sprintf("%.0f%c", f, "KMGTPE"[unit])
 }
 
 // sizeLong is a size to the byte, its thousands apart
