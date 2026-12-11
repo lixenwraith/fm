@@ -118,7 +118,8 @@ verify: test
 INSTALL_FUNCS = umask 022; put() { [ -d "$${3%/*}" ] || install -d -m 0755 "$${3%/*}"; install -m "$$1" "$$2" "$$3"; echo "install $$3"; }
 
 # install puts the binaries built, the licenses and the documentation under
-# PREFIX once it can write there. Nothing here compiles, so a packager controls
+# PREFIX once it can write there; the docs kept for work on fm, todo.md and
+# agent-notes.md, stay behind. Nothing here compiles, so a packager controls
 # the build flags.
 install:
 	@set -eu; \
@@ -134,7 +135,8 @@ install:
 	done; \
 	put 0644 LICENSE "$$dest/share/licenses/$(BINARY)/LICENSE"; \
 	[ ! -f $(BIN_DIR)/LICENSE.font ] || put 0644 $(BIN_DIR)/LICENSE.font "$$dest/share/licenses/$(BINARY)/LICENSE.font"; \
-	for src in README.md doc/*.md; do put 0644 "$$src" "$$dest/share/doc/$(BINARY)/$$src"; done; \
+	for src in README.md doc/*.md; do case $$src in doc/todo.md|doc/agent-notes.md) continue ;; esac; \
+		put 0644 "$$src" "$$dest/share/doc/$(BINARY)/$$src"; done; \
 	[ -n '$(DESTDIR)' ] || case ":$$PATH:" in *':$(PREFIX)/bin:'*) ;; *) echo "note:   $(PREFIX)/bin is not on PATH" ;; esac
 
 uninstall:

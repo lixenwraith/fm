@@ -16,6 +16,14 @@ What fm owes, an item a gap, with the smallest change that would close it.
   one larger no further; reading the last 8 MiB of one viewed at its end would.
 - **Editor.** No undo, no search, and a tab shows as one cell: `tui`'s
   `EditorState` has none of them.
+- **Hex.** Typing overwrites: a byte inserted or removed, and an undo past the
+  byte Backspace puts back, would need an edit list over the bytes read.
+- **Images.** PNG, JPEG and GIF alone, the standard library's; WebP, BMP and
+  TIFF are in `golang.org/x/image`, outside fm's imports. Cells take ascimage's
+  default aspect, a half; the host's own, which the window knows from its font,
+  would draw an image to scale.
+- **Creation time.** A row's date is the modification time; a creation time
+  needs `statx` on Linux, in `golang.org/x/sys` alone.
 - **Colors and consoles.** True color alone, and Unicode glyphs; 256 colors, 16
   and a text console's glyphs come with a render of their own in terminal.
 - **Desktop entry.** `fm-gui` has no `.desktop` file or icon to install.

@@ -428,7 +428,18 @@ func (a *app) askTransfer(o op) {
 		a.say(tui.ToastWarning, why)
 		return
 	}
+	if o != opDelete {
+		a.uncover()
+	}
 	a.preview, a.asking = pl, true
+}
+
+// uncover closes a viewer over the other pane, so a transfer's target shows
+// its plan, unless the viewer holds changed bytes
+func (a *app) uncover() {
+	if v := a.view; v != nil && (v.hx == nil || !v.hx.dirty()) {
+		a.view = nil
+	}
 }
 
 func (a *app) cmdCopy(terminal.Event)   { a.askTransfer(opCopy) }
