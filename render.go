@@ -2,11 +2,15 @@ package fm
 
 import (
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lixenwraith/color"
@@ -17,18 +21,23 @@ import (
 // th is fm's one palette, in true color
 var th = struct {
 	bg, fg, dim, panel        color.RGB
-	border, accent            color.RGB
-	cursor, cursorIdle        color.RGB // the cursor's row in the active pane and in the other
+	border, active            color.RGB // a pane's border, and the border of the one with the keys
+	title, titleIdle          color.RGB // a pane's path on its border, with the keys and without
+	accent                    color.RGB
+	cursor, cursorIdle        color.RGB // the cursor's row in the pane with the keys and in the other
 	selFg, selBg              color.RGB
 	dir, link, exec           color.RGB
 	bar, keyNum, keyFg, keyBg color.RGB // the F-key bar
 	status                    color.RGB
 	green, red, yellow        color.RGB
 	orange                    color.RGB
+	ageKeys, ageIdle          [2]color.RGB // a date's color from the newest to the oldest, with the keys and without
 }{
 	bg: color.RGB{R: 26, G: 27, B: 38}, fg: color.RGB{R: 192, G: 202, B: 245},
-	dim: color.RGB{R: 86, G: 95, B: 137}, panel: color.RGB{R: 31, G: 33, B: 48},
-	border: color.RGB{R: 59, G: 66, B: 97}, accent: color.RGB{R: 122, G: 162, B: 247},
+	dim: color.RGB{R: 112, G: 122, B: 168}, panel: color.RGB{R: 31, G: 33, B: 48},
+	border: color.RGB{R: 88, G: 98, B: 142}, active: color.RGB{R: 42, G: 195, B: 222},
+	title: color.RGB{R: 226, G: 232, B: 255}, titleIdle: color.RGB{R: 150, G: 160, B: 200},
+	accent: color.RGB{R: 122, G: 162, B: 247},
 	cursor: color.RGB{R: 52, G: 59, B: 98}, cursorIdle: color.RGB{R: 38, G: 41, B: 60},
 	selFg: color.RGB{R: 222, G: 176, B: 255}, selBg: color.RGB{R: 50, G: 38, B: 72},
 	dir: color.RGB{R: 122, G: 162, B: 247}, link: color.RGB{R: 125, G: 207, B: 255},
@@ -38,7 +47,19 @@ var th = struct {
 	status: color.RGB{R: 31, G: 32, B: 46},
 	green:  color.RGB{R: 158, G: 230, B: 120}, red: color.RGB{R: 247, G: 118, B: 142},
 	yellow: color.RGB{R: 240, G: 210, B: 110}, orange: color.RGB{R: 255, G: 158, B: 100},
+	ageKeys: [2]color.RGB{{R: 170, G: 242, B: 130}, {R: 58, G: 102, B: 64}},
+	ageIdle: [2]color.RGB{{R: 130, G: 182, B: 255}, {R: 58, G: 76, B: 122}},
 }
+
+// unitFg colors a size's unit by its magnitude
+var unitFg = map[byte]color.RGB{'K': th.yellow, 'M': th.orange, 'G': th.red, 'T': th.red, 'P': th.red, 'E': th.red}
+
+// The formats of a date: in a row, in a narrow row, and in full
+const (
+	stamp     = "06 01 02 15:04"
+	stampDay  = "06 01 02"
+	stampLong = "2006 01 02 15:04:05"
+)
 
 // mark is how a row shows what an operation in hand does to it, as a diff shows
 // a line: green comes, red goes, yellow replaces or merges, orange is renamed
@@ -83,6 +104,18 @@ func (pl *plan) arrows() string {
 	return ">>"
 }
 
+// focus is the pane the keys go to: the editor's, the viewer's while it has
+// them, else the active one
+func (a *app) focus() int {
+	switch {
+	case a.edit != nil:
+		return a.edit.pane
+	case a.view != nil && a.view.focused:
+		return a.view.pane
+	}
+	return a.active
+}
+
 func (a *app) draw() {
 	w, h := a.w, a.h
 	if len(a.cells) != w*h {
@@ -96,16 +129,19 @@ func (a *app) draw() {
 	}
 	body, rest := tui.SplitVFixed(root, h-2)
 	status, keys := tui.SplitVFixed(rest, 1)
-	if a.view != nil {
-		a.drawViewer(body, status)
-	} else {
-		for i, r := range tui.SplitH(body, 0.5, 0.5) {
-			if a.edit != nil && a.edit.pane == i {
-				a.drawEditor(r)
-			} else {
-				a.drawPane(r, i)
-			}
+	for i, r := range tui.SplitH(body, 0.5, 0.5) {
+		switch {
+		case a.edit != nil && a.edit.pane == i:
+			a.drawEditor(r)
+		case a.view != nil && a.view.pane == i:
+			a.drawViewer(r)
+		default:
+			a.drawPane(r, i)
 		}
+	}
+	if a.view != nil && a.view.focused {
+		a.drawViewStatus(status)
+	} else {
 		a.drawStatus(status)
 	}
 	a.drawKeys(keys)
@@ -119,9 +155,9 @@ func (a *app) draw() {
 
 func (a *app) drawPane(r tui.Region, i int) {
 	p := a.panes[i]
-	border, title := th.border, th.dim
-	if i == a.active {
-		border, title = th.accent, th.fg
+	border, title := th.border, th.titleIdle
+	if i == a.focus() {
+		border, title = th.active, th.title
 	}
 	target := a.preview != nil && a.preview.op != opDelete && a.preview.to == i
 	if target {
@@ -138,11 +174,15 @@ func (a *app) drawPane(r tui.Region, i int) {
 		tag = " ." + tag[1:]
 	}
 	r.Text(r.W-2-tui.RuneLen(tag), 0, tag, title, th.bg, terminal.AttrNone)
-	list := inner.Sub(0, 0, inner.W-1, inner.H-1)
-	bar := inner.Sub(inner.W-1, 0, 1, inner.H-1)
+	foot := 1
+	if inner.H >= 8 {
+		foot = 2 // a row for the graphs
+	}
+	list := inner.Sub(0, 0, inner.W-1, inner.H-foot)
+	bar := inner.Sub(inner.W-1, 0, 1, inner.H-foot)
 	a.geom.list[i], a.geom.bar[i] = list, bar
-	items, cursor, field := a.rows(i, list.W-1)
-	off := max(0, len(items)-list.H) // a target shows its end, where the plan's rows are
+	items, cursor, field := a.rows(i, list.W-2) // the icon's cell before, a cell of gutter after
+	off := max(0, len(items)-list.H)            // a target shows its end, where the plan's rows are
 	if !target {
 		p.scroll.SetVisible(list.H)
 		p.scroll.SetTotal(len(items))
@@ -150,7 +190,7 @@ func (a *app) drawPane(r tui.Region, i int) {
 		off = p.scroll.Offset
 	}
 	cursorBg := th.cursorIdle
-	if i == a.active {
+	if i == a.focus() {
 		cursorBg = th.cursor
 	}
 	list.List(items, cursor, off, tui.ListOpts{CursorBg: cursorBg, DefaultBg: th.bg, IconWidth: 1})
@@ -162,10 +202,51 @@ func (a *app) drawPane(r tui.Region, i int) {
 			mk = marks[markRename]
 		}
 		st.TextFg, st.TextBg, st.CursorFg, st.CursorBg = mk.fg, mk.bg, mk.bg, mk.fg
-		list.Sub(4, y, list.W-4, 1).TextField(a.field.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true,
+		list.Sub(4, y, list.W-5, 1).TextField(a.field.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true,
 			Style: st, Placeholder: "name"})
 	}
-	a.drawFoot(inner.Sub(0, inner.H-1, inner.W, 1), i)
+	a.drawFoot(inner.Sub(0, inner.H-foot, inner.W, foot), i)
+}
+
+// ages spreads a pane's dates over a ramp of colors by the log of their age, so
+// the newest is brightest, and one file far older than the rest does not crowd
+// them into one shade
+type ages struct {
+	now      time.Time
+	lo, span float64 // the log of the least age, and the logs' span
+	ramp     [2]color.RGB
+	n        int // the dates spread
+}
+
+func logAge(now, t time.Time) float64 { return math.Log(max(now.Sub(t).Seconds(), 1)) }
+
+// agesOf spreads the dates of es, in the ramp of the pane with the keys or of
+// the other
+func agesOf(es []entry, now time.Time, focused bool) ages {
+	g := ages{now: now, ramp: th.ageIdle, lo: math.Inf(1)}
+	if focused {
+		g.ramp = th.ageKeys
+	}
+	hi := math.Inf(-1)
+	for _, e := range es {
+		if e.name != up && !e.mtime.IsZero() {
+			l := logAge(now, e.mtime)
+			g.lo, hi, g.n = min(g.lo, l), max(hi, l), g.n+1
+		}
+	}
+	g.span = hi - g.lo
+	return g
+}
+
+// at is the color at f along the ramp, 0 the newest's and 1 the oldest's
+func (g ages) at(f float64) color.RGB { return g.ramp[0].Lerp(g.ramp[1], max(0, min(1, f))) }
+
+// of is t's color
+func (g ages) of(t time.Time) color.RGB {
+	if g.span <= 0 {
+		return g.ramp[0]
+	}
+	return g.at((logAge(g.now, t) - g.lo) / g.span)
 }
 
 // rows lays pane i out for the list, w cells wide: its entries, marked by what
@@ -174,8 +255,9 @@ func (a *app) drawPane(r tui.Region, i int) {
 // -1 for none.
 func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
 	p, pl := a.panes[i], a.preview
+	g := agesOf(p.entries, time.Now(), i == a.focus())
 	if pl != nil && pl.op != opDelete && pl.to == i {
-		return a.targetRows(pl, w), -1, -1
+		return a.targetRows(pl, w, g), -1, -1
 	}
 	planned := map[string]bool{}
 	if pl != nil && pl.from == i {
@@ -195,14 +277,14 @@ func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
 		case a.field != nil && a.field.pane == i && a.field.name == e.name:
 			m, field = markRename, k
 		}
-		items = append(items, row(e, m, p.sel[e.name], pl, w))
+		items = append(items, row(e, m, p.sel[e.name], pl, w, g))
 	}
 	if f := a.field; f != nil && f.pane == i && f.name == "" {
 		at := 0
 		if len(p.entries) > 0 && p.entries[0].name == up {
 			at = 1
 		}
-		items = slices.Insert(items, at, row(entry{dir: true}, markNew, false, nil, w))
+		items = slices.Insert(items, at, row(entry{dir: true}, markNew, false, nil, w, g))
 		cursor, field = at, at
 	}
 	return items, cursor, field
@@ -210,7 +292,7 @@ func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
 
 // targetRows are a transfer's target: the entries the plan leaves as they are,
 // then each one it brings, a replaced one red above its yellow successor
-func (a *app) targetRows(pl *plan, w int) []tui.ListItem {
+func (a *app) targetRows(pl *plan, w int, g ages) []tui.ListItem {
 	touched := map[string]bool{}
 	for _, it := range pl.items {
 		if it.old.name != "" {
@@ -220,73 +302,100 @@ func (a *app) targetRows(pl *plan, w int) []tui.ListItem {
 	var items []tui.ListItem
 	for _, e := range a.panes[pl.to].entries {
 		if !touched[e.name] {
-			items = append(items, row(e, markNone, false, nil, w))
+			items = append(items, row(e, markNone, false, nil, w, g))
 		}
 	}
 	for _, it := range pl.items {
 		switch it.change {
 		case changeAdd:
-			items = append(items, row(it.entry, markAdd, false, pl, w))
+			items = append(items, row(it.entry, markAdd, false, pl, w, g))
 		case changeReplace:
-			items = append(items, row(it.old, markReplaced, false, pl, w), row(it.entry, markIncoming, false, pl, w))
+			items = append(items, row(it.old, markReplaced, false, pl, w, g), row(it.entry, markIncoming, false, pl, w, g))
 		case changeMerge:
-			items = append(items, row(it.entry, markMerge, false, pl, w))
+			items = append(items, row(it.entry, markMerge, false, pl, w, g))
 		default:
-			items = append(items, row(it.entry, markSkip, false, pl, w))
+			items = append(items, row(it.entry, markSkip, false, pl, w, g))
 		}
 	}
 	return items
 }
 
-// row is an entry's list item w cells wide: its sign and its name, and as room
-// allows its size or DIR in four cells and its time, short where room is short
-func row(e entry, m mark, selected bool, pl *plan, w int) tui.ListItem {
+// row is an entry's list item w cells wide: its sign, its name and, as room
+// allows, its size, its unit colored, and its date, colored by its age; a
+// directory's size is left blank. A mark of the preview colors the row whole.
+func row(e entry, m mark, selected bool, pl *plan, w int, g ages) tui.ListItem {
 	sign := "  "
 	if m != markNone {
 		if sign = marks[m].sign; sign == "" {
 			sign = pl.arrows()
 		}
 	}
-	size := human(e.size)
+	nameW, sized, format := w-3, false, "" // the sign and a space before the name
 	switch {
-	case e.name == up:
-		size = "UP"
-	case e.dir:
-		size = "DIR"
+	case w >= 31:
+		nameW, sized, format = w-9-len(stamp), true, stamp // a space, the size, a space and the date after
+	case w >= 25:
+		nameW, sized, format = w-9-len(stampDay), true, stampDay
+	case w >= 15:
+		nameW, sized = w-8, true
 	}
-	name := func(nw int) string { return tui.PadRight(tui.Truncate(e.name+suffix(e), nw), nw) }
-	var text string
-	switch {
-	case w >= 29:
-		text = fmt.Sprintf("%s %s %4s %12s", sign, name(w-21), size, when(e.mtime))
-	case w >= 23:
-		text = fmt.Sprintf("%s %s %4s %6s", sign, name(w-15), size, whenShort(e.mtime))
-	case w >= 16:
-		text = fmt.Sprintf("%s %s %4s", sign, name(w-8), size)
-	default:
-		text = sign + " " + e.name + suffix(e)
-	}
-	it := tui.ListItem{Text: text, TextStyle: tui.Style{Fg: th.fg}}
+	name := tui.Style{Fg: th.fg}
 	switch {
 	case e.name == up || e.dir:
-		it.TextStyle = tui.Style{Fg: th.dir, Attr: terminal.AttrBold}
+		name = tui.Style{Fg: th.dir, Attr: terminal.AttrBold}
 	case e.link:
-		it.TextStyle = tui.Style{Fg: th.link, Attr: terminal.AttrItalic}
+		name = tui.Style{Fg: th.link, Attr: terminal.AttrItalic}
 	case e.mode&0o111 != 0:
-		it.TextStyle.Fg = th.exec
+		name.Fg = th.exec
 	}
 	if strings.HasPrefix(e.name, ".") && e.name != up {
-		it.TextStyle.Attr |= terminal.AttrDim
+		name.Attr |= terminal.AttrDim
 	}
 	if selected {
+		name = tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}
+	}
+	spans := []tui.Span{{Text: sign + " "}, {Text: tui.PadRight(tui.Truncate(e.name+suffix(e), max(nameW, 1)), nameW), Style: name}}
+	if sized {
+		spans = append(spans, tui.Span{Text: " "})
+		if e.dir || e.name == up {
+			spans = append(spans, tui.Span{Text: "    "})
+		} else {
+			spans = append(spans, sizeSpans(e.size, 4, tui.Style{Fg: th.fg})...)
+		}
+	}
+	if format != "" {
+		d := strings.Repeat(" ", len(format))
+		if !e.mtime.IsZero() {
+			d = e.mtime.Format(format)
+		}
+		spans = append(spans, tui.Span{Text: " " + d, Style: tui.Style{Fg: g.of(e.mtime)}})
+	}
+	it := tui.ListItem{Spans: spans}
+	if selected {
 		it.Icon, it.IconFg, it.Bg = '*', th.selFg, th.selBg
-		it.TextStyle = tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}
 	}
 	if m != markNone {
 		it.Bg, it.IconFg = marks[m].bg, marks[m].fg
-		it.TextStyle = tui.Style{Fg: marks[m].fg, Attr: terminal.AttrBold}
+		for k := range spans {
+			spans[k].Style = tui.Style{Fg: marks[m].fg, Attr: terminal.AttrBold}
+		}
 	}
 	return it
+}
+
+// sizeSpans is a size w cells wide, right aligned, its number in st and its
+// unit in the unit's color
+func sizeSpans(n int64, w int, st tui.Style) []tui.Span {
+	s := human(n)
+	num, unit := s, ""
+	if c := s[len(s)-1]; c > '9' {
+		num, unit = s[:len(s)-1], s[len(s)-1:]
+	}
+	spans := []tui.Span{{Text: tui.PadLeft(num, w-len(unit)), Style: st}}
+	if unit != "" {
+		spans = append(spans, tui.Span{Text: unit, Style: tui.Style{Fg: unitFg[unit[0]], Attr: st.Attr}})
+	}
+	return spans
 }
 
 // suffix marks a name's kind as ls -F does
@@ -304,63 +413,149 @@ func suffix(e entry) string {
 	return ""
 }
 
-// whenShort is a time in six cells: today's hour, this year's day, or the year
-func whenShort(t time.Time) string {
-	now := time.Now()
-	switch {
-	case t.IsZero():
-		return ""
-	case t.YearDay() == now.YearDay() && t.Year() == now.Year():
-		return t.Format("15:04")
-	case t.Year() == now.Year():
-		return t.Format("Jan _2")
-	}
-	return t.Format("2006")
-}
-
-func when(t time.Time) string {
-	switch {
-	case t.IsZero():
-		return ""
-	case t.Year() == time.Now().Year():
-		return t.Format("Jan _2 15:04")
-	}
-	return t.Format("Jan _2  2006")
-}
-
-// drawFoot sums pane i up on its last row: as a target, what the plan does to
-// it; else its counts, its size, the selection's, and how its file sizes spread
+// drawFoot sums pane i up on its last rows: as a target, what the plan does to
+// it; else its counts, its files' size, the selection's and the room left. A
+// second row, where there is one, graphs how its sizes and its ages spread.
 func (a *app) drawFoot(r tui.Region, i int) {
-	p, opts := a.panes[i], tui.BarOpts{Bg: th.bg, Align: tui.BarAlignLeft, Separator: "  ", Padding: 1}
+	p := a.panes[i]
+	opts := tui.BarOpts{Bg: th.bg, Align: tui.BarAlignLeft, Separator: "  ", Padding: 1}
+	dim, val := tui.Style{Fg: th.dim}, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}
+	free := tui.BarSection{Label: "free ", LabelStyle: dim, Spans: sizeSpans(int64(p.free), 0, tui.Style{Fg: th.fg}), Priority: 0}
 	if pl := a.preview; pl != nil && pl.op != opDelete && pl.to == i {
 		n := pl.count()
 		r.StatusBar(0, []tui.BarSection{
-			{Label: "new ", Value: strconv.Itoa(n[changeAdd]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.green, Attr: terminal.AttrBold}},
-			{Label: "replaced ", Value: strconv.Itoa(n[changeReplace]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
-			{Label: "merged ", Value: strconv.Itoa(n[changeMerge]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
-			{Label: "left out ", Value: strconv.Itoa(n[changeConflict] + n[changeInside]), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.red, Attr: terminal.AttrBold}},
-			{Label: "free ", Value: human(int64(p.free)), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.fg}},
+			{Label: "new ", Value: strconv.Itoa(n[changeAdd]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.green, Attr: terminal.AttrBold}},
+			{Label: "replaced ", Value: strconv.Itoa(n[changeReplace]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
+			{Label: "merged ", Value: strconv.Itoa(n[changeMerge]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
+			{Label: "left out ", Value: strconv.Itoa(n[changeConflict] + n[changeInside]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.red, Attr: terminal.AttrBold}},
+			free,
 		}, opts)
+	} else {
+		sections := []tui.BarSection{
+			{Spans: []tui.Span{{Text: strconv.Itoa(p.dirs), Style: tui.Style{Fg: th.dir, Attr: terminal.AttrBold}}, {Text: noun(p.dirs, " dir", " dirs") + "  ", Style: dim},
+				{Text: strconv.Itoa(p.files), Style: val}, {Text: noun(p.files, " file", " files"), Style: dim}}, Priority: 2},
+			{Spans: sizeSpans(p.bytes, 0, val), Priority: 3},
+		}
+		if n, size := p.selected(); n > 0 {
+			sel := tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}
+			sections = append(sections, tui.BarSection{Label: "sel ", LabelStyle: tui.Style{Fg: th.selFg},
+				Spans: append([]tui.Span{{Text: strconv.Itoa(n) + ", ", Style: sel}}, sizeSpans(size, 0, sel)...), Priority: 4})
+		}
+		r.StatusBar(0, append(sections, free), opts)
+	}
+	if r.H > 1 {
+		a.drawGraphs(r.Sub(1, 1, r.W-2, 1), p, agesOf(p.entries, time.Now(), i == a.focus()))
+	}
+}
+
+// drawGraphs graphs on r how p's file sizes and its entries' ages spread, each
+// on a log scale from its least to its most, which it names at its ends; a
+// bar's height is the log of its bin's count, so a lone file shows, and an
+// empty bin is blank. Narrow, it graphs the sizes alone.
+func (a *app) drawGraphs(r tui.Region, p *pane, g ages) {
+	w := r.W
+	if w >= 44 {
+		w = (r.W - 2) / 2
+		a.drawAges(r.Sub(w+2, 0, r.W-w-2, 1), p, g)
+	}
+	a.drawSizes(r.Sub(0, 0, w, 1), p)
+}
+
+// bins counts xs into n bins between their least and their most, and reports
+// the bounds; equal values fill the first bin
+func bins(xs []float64, n int) (counts []float64, lo, hi float64) {
+	counts, lo, hi = make([]float64, n), math.Inf(1), math.Inf(-1)
+	for _, x := range xs {
+		lo, hi = min(lo, x), max(hi, x)
+	}
+	for _, x := range xs {
+		k := 0
+		if hi > lo {
+			k = min(int((x-lo)/(hi-lo)*float64(n)), n-1)
+		}
+		counts[k]++
+	}
+	top := math.Log1p(slices.Max(counts))
+	for k, c := range counts {
+		counts[k] = math.Log1p(c) / top
+	}
+	return counts, lo, hi
+}
+
+// graph draws a bar a bin in r from x, each in the color its bin's middle
+// gives, and returns the column after
+func graph(r tui.Region, x int, counts []float64, fg func(mid float64) color.RGB) int {
+	for k, c := range counts {
+		r.Sparkline(x+k, 0, 1, []float64{c}, tui.SparklineOpts{Max: 1, Gaps: true,
+			Style: tui.Style{Fg: fg((float64(k) + 0.5) / float64(len(counts)))}})
+	}
+	return x + len(counts)
+}
+
+// drawSizes graphs the files' sizes by the log of their size
+func (a *app) drawSizes(r tui.Region, p *pane) {
+	var xs []float64
+	for _, e := range p.entries {
+		if !e.dir && e.name != up {
+			xs = append(xs, math.Log2(float64(e.size)+1))
+		}
+	}
+	x, n := 5, r.W-15 // the label, and the bars between the ends' sizes
+	if len(xs) == 0 || n < 4 {
 		return
 	}
-	dirs, files, size, sel, selSize := p.totals()
-	sections := []tui.BarSection{
-		{Value: fmt.Sprintf("%d dirs %d files", dirs, files), ValueStyle: tui.Style{Fg: th.dim}, Priority: 2},
-		{Value: human(size), ValueStyle: tui.Style{Fg: th.dim}, Priority: 1},
-		{Label: "free ", Value: human(int64(p.free)), LabelStyle: tui.Style{Fg: th.dim}, ValueStyle: tui.Style{Fg: th.dim}, Priority: 0},
+	r.Text(0, 0, "size", th.dim, th.bg, terminal.AttrNone)
+	counts, lo, hi := bins(xs, n)
+	size := func(l float64) int64 { return int64(math.Round(math.Exp2(l) - 1)) }
+	x = r.Spans(x, 0, sizeSpans(size(lo), 4, tui.Style{Fg: th.fg}))
+	x = graph(r, x+1, counts, func(mid float64) color.RGB {
+		s := human(size(lo + mid*(hi-lo)))
+		if c, ok := unitFg[s[len(s)-1]]; ok {
+			return c
+		}
+		return th.fg
+	})
+	r.Spans(x+1, 0, sizeSpans(size(hi), 4, tui.Style{Fg: th.fg}))
+}
+
+// drawAges graphs the entries' dates by the log of their age, the newest
+// left, in the colors of their dates
+func (a *app) drawAges(r tui.Region, p *pane, g ages) {
+	x, n := 4, r.W-14
+	if g.n == 0 || n < 4 {
+		return
 	}
-	if sel > 0 {
-		sections = append(sections, tui.BarSection{Label: "sel ", Value: fmt.Sprintf("%d, %s", sel, human(selSize)),
-			LabelStyle: tui.Style{Fg: th.selFg}, ValueStyle: tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}, Priority: 3})
+	r.Text(0, 0, "age", th.dim, th.bg, terminal.AttrNone)
+	xs := make([]float64, 0, g.n)
+	for _, e := range p.entries {
+		if e.name != up && !e.mtime.IsZero() {
+			xs = append(xs, logAge(g.now, e.mtime))
+		}
 	}
-	spark := 0
-	if r.W >= 40 {
-		spark = 8
-		r.Text(r.W-spark-7, 0, "sizes", th.dim, th.bg, terminal.AttrNone)
-		r.Sparkline(r.W-spark-1, 0, spark, p.decades(), tui.SparklineOpts{Style: tui.Style{Fg: th.accent}})
-		spark += 7
+	counts, lo, hi := bins(xs, n)
+	age := func(l float64) string { return shortAge(time.Duration(math.Exp(l) * float64(time.Second))) }
+	r.Text(x, 0, tui.PadLeft(age(lo), 4), g.at(0), th.bg, terminal.AttrNone)
+	x = graph(r, x+5, counts, g.at)
+	r.Text(x+1, 0, age(hi), g.at(1), th.bg, terminal.AttrNone)
+}
+
+// shortAge is an age in four cells at most: now, minutes, hours, days, months
+// or years
+func shortAge(d time.Duration) string {
+	switch day := 24 * time.Hour; {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	case d < day:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	case d < 60*day:
+		return strconv.Itoa(int(d/day)) + "d"
+	case d < 730*day:
+		return strconv.Itoa(int(d/(30*day))) + "mo"
+	default:
+		return strconv.Itoa(int(d/(365*day))) + "y"
 	}
-	r.Sub(0, 0, r.W-spark, 1).StatusBar(0, sections, opts)
 }
 
 // drawStatus says what is in hand: a job, a question, a drag, a name typed, the
@@ -372,6 +567,13 @@ func (a *app) drawStatus(r tui.Region) {
 	case a.job != nil:
 		a.drawJob(r)
 		return
+	case a.edit != nil && a.edit.hx != nil:
+		h := a.edit.hx
+		text = fmt.Sprintf(" %s  offset 0x%x of 0x%x", a.edit.path, h.cursor, len(h.data))
+		if h.dirty() {
+			text += ", " + plural(len(h.orig), "byte", "bytes") + " changed"
+		}
+		fg = th.dim
 	case a.edit != nil:
 		st := a.edit.st
 		text, fg = fmt.Sprintf(" %s  line %d of %d, column %d", a.edit.path, st.CursorLine+1, len(st.Lines), st.CursorCol+1), th.dim
@@ -399,9 +601,11 @@ func (a *app) drawStatus(r tui.Region) {
 		a.drawFind(r)
 		return
 	default:
-		if e, ok := a.panes[a.active].at(); ok && e.name != up {
-			a.drawEntry(r, e)
-			return
+		if p := a.panes[a.active]; len(p.entries) > 0 {
+			if e, ok := p.at(); ok && e.name != up {
+				a.drawEntry(r, p, e)
+				return
+			}
 		}
 	}
 	r.Text(0, 0, tui.Truncate(text, r.W), fg, th.status, terminal.AttrBold)
@@ -423,20 +627,127 @@ func (a *app) drawFind(r tui.Region) {
 	}
 }
 
-func (a *app) drawEntry(r tui.Region, e entry) {
-	name := e.name
+// drawEntry details the entry under the cursor: its mode, owner and group,
+// size, date and name, a link's target after it
+func (a *app) drawEntry(r tui.Region, p *pane, e entry) {
+	dim := tui.Style{Fg: th.dim}
+	name := []tui.Span{{Text: e.name, Style: tui.Style{Fg: th.fg, Attr: terminal.AttrBold}}}
 	if e.link {
-		if t, err := os.Readlink(a.panes[a.active].path(e.name)); err == nil {
-			name += " -> " + t
+		if t, err := os.Readlink(p.path(e.name)); err == nil {
+			name = append(name, tui.Span{Text: " -> ", Style: dim}, tui.Span{Text: t, Style: tui.Style{Fg: th.link}})
 		}
 	}
-	dim := tui.Style{Fg: th.dim}
-	r.StatusBar(0, []tui.BarSection{
-		{Value: e.mode.String(), ValueStyle: dim, Priority: 1},
-		{Value: sizeLong(e.size), ValueStyle: dim, Priority: 2},
-		{Value: e.mtime.Format("2006-01-02 15:04:05"), ValueStyle: dim, Priority: 1},
-		{Value: name, ValueStyle: tui.Style{Fg: th.fg}, Priority: 3},
-	}, tui.BarOpts{Bg: th.status, Align: tui.BarAlignLeft, Separator: "  "})
+	owner := a.owner(e.uid, e.gid)
+	user, group, _ := strings.Cut(owner, ":")
+	secs := []tui.BarSection{
+		{Spans: modeSpans(lsMode(e.mode)), Priority: 1},
+		{Spans: []tui.Span{{Text: user, Style: tui.Style{Fg: th.fg}}, {Text: ":", Style: dim}, {Text: group, Style: tui.Style{Fg: th.titleIdle}}}, Priority: 1},
+	}
+	switch {
+	case e.dir:
+	case e.size < 1000:
+		secs = append(secs, tui.BarSection{Value: sizeLong(e.size), ValueStyle: tui.Style{Fg: th.fg, Attr: terminal.AttrBold}, Priority: 2})
+	default:
+		secs = append(secs, tui.BarSection{Spans: append(sizeSpans(e.size, 0, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}),
+			tui.Span{Text: " " + sizeLong(e.size), Style: dim}), Priority: 2})
+	}
+	g := agesOf(p.entries, time.Now(), true)
+	secs = append(secs, tui.BarSection{Value: e.mtime.Format(stampLong), ValueStyle: tui.Style{Fg: g.of(e.mtime)}, Priority: 1},
+		tui.BarSection{Spans: name, Priority: 3})
+	r.StatusBar(0, secs, tui.BarOpts{Bg: th.status, Align: tui.BarAlignLeft, Separator: "  "})
+}
+
+// lsMode is a mode as ls -l writes it
+func lsMode(m fs.FileMode) string {
+	b := []byte("----------")
+	switch {
+	case m&fs.ModeDir != 0:
+		b[0] = 'd'
+	case m&fs.ModeSymlink != 0:
+		b[0] = 'l'
+	case m&fs.ModeNamedPipe != 0:
+		b[0] = 'p'
+	case m&fs.ModeSocket != 0:
+		b[0] = 's'
+	case m&fs.ModeCharDevice != 0:
+		b[0] = 'c'
+	case m&fs.ModeDevice != 0:
+		b[0] = 'b'
+	}
+	for i := range 9 {
+		if m&(1<<(8-i)) != 0 {
+			b[1+i] = "rwxrwxrwx"[i]
+		}
+	}
+	for _, s := range []struct {
+		bit     fs.FileMode
+		at      int
+		on, off byte
+	}{{fs.ModeSetuid, 3, 's', 'S'}, {fs.ModeSetgid, 6, 's', 'S'}, {fs.ModeSticky, 9, 't', 'T'}} {
+		if m&s.bit != 0 {
+			if b[s.at] == 'x' {
+				b[s.at] = s.on
+			} else {
+				b[s.at] = s.off
+			}
+		}
+	}
+	return string(b)
+}
+
+// modeSpans colors a mode as ls's colors do: the kind as its entries are,
+// reading yellow, writing red, running green
+func modeSpans(mode string) []tui.Span {
+	spans := make([]tui.Span, 0, len(mode))
+	for i, c := range []byte(mode) {
+		fg := th.dim
+		switch {
+		case i == 0 && c == 'd':
+			fg = th.dir
+		case i == 0 && c == 'l':
+			fg = th.link
+		case i == 0 && c != '-':
+			fg = th.yellow
+		case c == 'r':
+			fg = th.yellow
+		case c == 'w':
+			fg = th.red
+		case c == 'x' || c == 's' || c == 't':
+			fg = th.green
+		case c == 'S' || c == 'T':
+			fg = th.orange
+		}
+		spans = append(spans, tui.Span{Text: string(c), Style: tui.Style{Fg: fg}})
+	}
+	return spans
+}
+
+// statIDs is a file's owner and group
+func statIDs(fi fs.FileInfo) (uid, gid uint32) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Uid, st.Gid
+	}
+	return 0, 0
+}
+
+// owner names a file's owner and group, user:group, numbers where the system
+// names none; each name is looked up once
+func (a *app) owner(uid, gid uint32) string {
+	if a.names == nil {
+		a.names = map[[2]uint32]string{}
+	}
+	if s, ok := a.names[[2]uint32{uid, gid}]; ok {
+		return s
+	}
+	u, g := strconv.FormatUint(uint64(uid), 10), strconv.FormatUint(uint64(gid), 10)
+	if x, err := user.LookupId(u); err == nil {
+		u = x.Username
+	}
+	if x, err := user.LookupGroupId(g); err == nil {
+		g = x.Name
+	}
+	a.names[[2]uint32{uid, gid}] = u + ":" + g
+	return u + ":" + g
 }
 
 func (a *app) drawJob(r tui.Region) {
@@ -456,8 +767,8 @@ func (a *app) drawJob(r tui.Region) {
 	r.TextRight(0, "Esc cancels ", th.dim, th.status, terminal.AttrNone)
 }
 
-// drawKeys draws the F-key bar of the mode on screen: ten slots, each its
-// number and its label, MC's
+// drawKeys draws the F-key bar of the mode on screen: ten slots, MC's, each its
+// digit, F10's 0, at its left edge, then its label on the bar's color a cell in
 func (a *app) drawKeys(r tui.Region) {
 	r.Fill(th.bar)
 	a.geom.fkeys = r
@@ -467,12 +778,11 @@ func (a *app) drawKeys(r tui.Region) {
 	}
 	for n := 1; n <= 10; n++ {
 		x0, x1 := (n-1)*r.W/10, n*r.W/10
-		num := strconv.Itoa(n)
-		r.Text(x0, 0, num+" ", th.keyNum, th.bar, terminal.AttrBold)
+		r.Text(x0, 0, strconv.Itoa(n%10), th.keyNum, th.bar, terminal.AttrBold)
 		if labels[n] != "" {
-			label := r.Sub(x0+len(num)+1, 0, x1-x0-len(num)-1, 1)
+			label := r.Sub(x0+1, 0, x1-x0-1, 1)
 			label.Fill(th.keyBg)
-			label.Text(0, 0, tui.Truncate(labels[n], label.W), th.keyFg, th.keyBg, terminal.AttrNone)
+			label.Text(1, 0, tui.Truncate(labels[n], label.W-1), th.keyFg, th.keyBg, terminal.AttrNone)
 		}
 	}
 }
@@ -495,16 +805,16 @@ func (a *app) drawHelp(root tui.Region) {
 	for _, part := range []struct {
 		title string
 		pairs [][2]string
-	}{{"Finding", findHelp}, {"Mouse", mouseHelp}} {
+	}{{"Hex (F6 in the viewer or the editor)", hexHelp}, {"Finding", findHelp}, {"Mouse", mouseHelp}} {
 		lines = append(lines, line{text: part.title})
 		for _, m := range part.pairs {
 			lines = append(lines, line{keys: m[0], text: m[1]})
 		}
 		lines = append(lines, line{})
 	}
-	box := tui.Center(root, min(84, root.W-4), min(len(lines)+2, root.H-2))
+	box := tui.Center(root, min(88, root.W-4), min(len(lines)+2, root.H-2))
 	inner := box.Modal(tui.ModalOpts{Title: "fm keys", Hint: "any key closes", Border: tui.LineRounded,
-		BorderFg: th.accent, TitleFg: th.fg, HintFg: th.dim, Bg: th.panel})
+		BorderFg: th.active, TitleFg: th.title, HintFg: th.dim, Bg: th.panel})
 	ks, vs := tui.Style{Fg: th.accent, Attr: terminal.AttrBold}, tui.Style{Fg: th.fg}
 	inner.Window(len(lines), a.help, tui.Style{Bg: th.panel}, func(full tui.Region) {
 		for y, l := range lines {
@@ -533,7 +843,7 @@ var keyNames = map[terminal.Key]string{
 	terminal.KeyUp: "↑", terminal.KeyDown: "↓", terminal.KeyLeft: "←", terminal.KeyRight: "→",
 	terminal.KeyPageUp: "PgUp", terminal.KeyPageDown: "PgDn", terminal.KeyHome: "Home", terminal.KeyEnd: "End",
 	terminal.KeyEnter: "Enter", terminal.KeyBackspace: "Backspace", terminal.KeyTab: "Tab",
-	terminal.KeyEscape: "Esc", terminal.KeyInsert: "Insert",
+	terminal.KeyEscape: "Esc", terminal.KeyInsert: "Insert", terminal.KeyDelete: "Delete",
 }
 
 func chordName(c chord) string {
@@ -586,9 +896,12 @@ func sizeLong(n int64) string {
 	return s + " B"
 }
 
-func plural(n int, one, many string) string {
+func plural(n int, one, many string) string { return strconv.Itoa(n) + " " + noun(n, one, many) }
+
+// noun is one for one of a thing, else many
+func noun(n int, one, many string) string {
 	if n == 1 {
-		return "1 " + one
+		return one
 	}
-	return strconv.Itoa(n) + " " + many
+	return many
 }

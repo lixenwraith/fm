@@ -22,17 +22,18 @@ desktop window. [doc/design.md](doc/design.md) says how it works and why, and
 ## Scope
 
 - The module imports the standard library, `lixenwraith/terminal` with its `tui`,
-  `atlas` and `glyph` packages, `lixenwraith/terminal/window` and
-  `lixenwraith/color`, nothing else. A widget, host or color fm needs lands in
-  those modules, under their rules.
+  `atlas` and `glyph` packages, `lixenwraith/terminal/window`,
+  `lixenwraith/color` and `lixenwraith/ascimage`, nothing else. A widget, host,
+  color or image conversion fm needs lands in those modules, under their rules.
 - The root package is the program over a `terminal.Terminal`, whichever host draws
   it. `cmd/fm` reads the flags and the signals and picks the host; its `gui.go`
   alone imports the window.
 - Per-kind tables: the bindings of each mode (`browseKeys`, `viewKeys`,
   `editKeys`, `globalKeys`: a row a command, its keys, F-key, label and help),
   which the dispatch, the F-key bar and the help all read; `sorts` (a row an
-  order), `marks` (a row a mark of the preview) and `ops` (a row an operation's
-  words).
+  order), `marks` (a row a mark of the preview), `ops` (a row an operation's
+  words), `hexLayouts` (a row a way a hex row fits, widest first) and `unitFg`
+  (a size unit's color).
 
 ## Platforms
 
@@ -42,7 +43,8 @@ desktop window. [doc/design.md](doc/design.md) says how it works and why, and
   host forces is documented in `doc/design.md` (Hosts).
 - True color only: one palette, no 256-color, 16-color or monochrome theme.
 - A copy, move or delete never follows a symlink: it acts on the link itself, and
-  writes nothing outside the paths acted on. F4 edits the file a link points to.
+  writes nothing outside the paths acted on. F4, and F2 on bytes changed in the
+  viewer, write the file a link points to.
 
 ## Data
 

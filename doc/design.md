@@ -30,12 +30,15 @@ decides.
   - Ctrl+Z gives a terminal back to its shell until `fg`, and minimizes the
     window; a terminal no shell can continue says so.
   - The window zooms with Ctrl and `=`, `-` or the wheel; Ctrl+0 goes back.
+  - An image's cells take a cell for half as wide as it is tall on either host,
+    ascimage's default; Hack's cells in the window are close to it.
 
 ## 2. The loop and the clock
 
 - One goroutine draws a frame and handles an event, turn about. A clock posts
   `KeyNone`, which no key makes, every 100 ms while a job runs, a gesture is
-  held, a toast shows or the find box is up, and every second otherwise.
+  held, a toast shows, the find box is up or quick view waits on the cursor to
+  rest, and every second otherwise.
 - Each second, each pane stats its directory and reads it again where its mtime
   moved, and the viewer its file where its size or time moved: no inotify or
   kqueue. A directory gone climbs to the nearest left.
@@ -47,14 +50,33 @@ decides.
 - The cursor and the scroll are a `tui.ScrollState`, the rows a `tui.List` whose
   items carry a selection or a mark in their `Bg`, the scrollbar `tui.ScrollBar`
   driven by `tui.ScrollDrag`.
-- A row is its sign, its name, and as the width allows its size in four cells
-  (`DIR` for a directory, `UP` for `..`) and its time, the day and hour, or
-  where room is short the hour today, the day this year, else the year.
+- `fm [left [right]]`: each pane on the directory named, or on a file's with
+  the cursor on it, else on the current one; arguments past the second are
+  ignored. `~` takes the active pane home.
+- A row is a `tui.ListItem` of spans: its sign, its name, and as the width
+  allows its size in four cells, the unit yellow for K, orange for M and red
+  past, and its date as `YY MM DD HH:MM`, or `YY MM DD` where room is short; a
+  cell of gutter is left before the scrollbar. A directory's size is blank: its
+  color and its `/` say what it is, and counting what it holds would cost a
+  read of each directory listed.
+- The date is the modification time. A directory's moves when an entry comes,
+  goes or is renamed in it, not when a file inside it is written; a creation
+  time would need Linux's `statx`, which the standard library lacks.
+- A date's color runs from bright to dark by the log of its age, between the
+  newest and the oldest of the pane's dates, so one old file does not crowd the
+  rest into one shade: green in the pane with the keys, blue in the other.
 - The selection is kept by name, so a reload or a sort keeps it; `..` is never
   selected. An operation takes the selection, or the entry under the cursor
   where nothing is selected.
-- The foot counts the directories and files, sums their sizes and the
-  selection's, and shows the free space of the pane's file system.
+- The foot's first row counts the directories and files and sums the files'
+  sizes, as the directory is read rather than each frame, then the
+  selection's, and the free space of the pane's file system. A pane eight rows
+  tall or more graphs on a second how its files' sizes and its dates spread:
+  each a bin a cell on a log scale, of the size and of the age, between the
+  least and the most, which it names at its ends; a bar is as high as the log
+  of its count, so a lone file at an end shows, and an empty bin is blank
+  (`tui.SparklineOpts.Gaps`). A size's bar takes its unit's color, an age's its
+  dates'. A narrow pane graphs the sizes alone.
 - ← or the back button goes up, the cursor on the directory left; → or Enter
   goes into the one under the cursor, and the forward button back down the way
   the pane came up, a level a press. A click on a directory of the path on the
@@ -128,35 +150,55 @@ decides.
 
 ## 7. Viewer
 
-- F3 reads a file, through a link, up to 8 MiB: as text, or as hex where its
-  first KiB holds a NUL or over three tenths controls. F6 swaps the two, F4
-  trades the viewer for the editor, and F5 reads the file again, as the viewer
-  does on its own when the file changes; a view showing the end stays at the
-  end, following a file written to.
-- Text: line numbers, tabs to every fourth column, ← and → scroll by 8. Hex: the
-  offset, 16 or 8 bytes a row as the width allows, each colored by its class, and
-  the cursor's byte on the status line in hex, decimal, binary and as a
-  character.
+- F3, or Enter on a file, reads it, through a link, up to 8 MiB, over the other
+  pane, and takes the keys: as text, as hex where its first KiB holds a NUL or
+  over three tenths controls, or as an image. F4 trades the viewer for the
+  editor, and F5 reads the file again, as the viewer does on its own when the
+  file changes; a view showing the end stays at the end, following a file
+  written to. F3 or Esc closes it.
+- Tab gives the keys back to the list, and the viewer then shows the file under
+  the list's cursor once the cursor has rested 150 ms, so moving through a
+  folder reads only where it stops (Midnight Commander's quick view); Tab or a
+  click on the viewer gives it the keys again. A transfer closes it, so its
+  target pane shows the plan.
+- Text: line numbers, tabs to every fourth column, ← and → scroll by 8.
+- An image is one whose bytes make a PNG, JPEG or GIF, up to 64 Mi pixels, or an
+  `.aimg` or `.aimgz`: `lixenwraith/ascimage` draws it in quadrant cells,
+  converting only the cells shown, fit to the pane or at a zoom of 1:1 (`+ -`
+  step, `0` 1:1, `f` fit, the arrows pan; the wheel pans, with Ctrl zooms).
+- Hex, F6, again to the text or the image: the offset, then the bytes, each
+  colored by its class, and their text. The layout is the first of `hexLayouts`
+  that fits the pane, from 32 bytes a row spaced down to one byte; the offset,
+  then the text, go last, and a pane too narrow for one byte says so. A hex
+  digit sets the nibble under the cursor; after Shift+Tab, or a click on the
+  text, a character sets the byte; Backspace puts the byte before back. A
+  changed byte is orange, and F2 writes the changed bytes into the file in
+  place, a run at a time, so a file past what was read, its links and its owner
+  stay as they are; it refuses a file whose size or time moved since it was
+  read. Changed bytes hold the viewer, its following and fm's quit until saved,
+  or dropped by a second Esc or F5.
 - F7 or `/` searches the bytes: hex digits as bytes (`0a1b`, spaces and `0x`
   aside), anything else as text. The first 5000 matches are kept; n and N step.
-- Statistics, beside the bytes where the screen is 100 columns or wider: size,
-  mode, owner, mtime, kind (text, UTF-8, line endings), lines and the longest,
-  entropy in bits a byte, a sparkline of the 256 byte values, and the share of
-  printable, white space, control, high and NUL bytes.
+- F8, the statistics: size, mode, owner, mtime, kind (text, UTF-8, line endings,
+  or an image's format and pixels), lines and the longest, entropy in bits a
+  byte, a sparkline of the 256 byte values, and the share of printable, white
+  space, control, high and NUL bytes.
 
 ## 8. Editor
 
-- F4 opens a text file of up to 4 MiB, through a link, as a `tui.EditorState`
-  over the other pane, which it holds until it closes; the keys go to it.
+- F4 opens a file of up to 4 MiB, through a link, as a `tui.EditorState` over
+  the other pane, which it holds until it closes; the keys go to it. F6 shows
+  its bytes in hex, edited as the viewer's are, and the text again; a binary
+  file opens in hex.
 - F2 or Ctrl+S saves to a part file renamed over the file, its mode and its owner
   kept where fm may set them, or in place where the file has other hard links,
-  from which a rename would part it. F4 or Esc closes, and quitting quits, on
-  the second press over unsaved changes.
+  from which a rename would part it, the text or the bytes on screen whole. F4
+  or Esc closes, and quitting quits, on the second press over unsaved changes.
 - A tab shows as one cell.
 
 ## 9. Diff
 
-- F10 selects in each pane what the other lacks, and each file later than its
+- F10, `0` on the bar, selects in each pane what the other lacks, and each file later than its
   namesake there, or as old and of another size; a directory on both sides is
   not looked into. F5 then copies the difference.
 

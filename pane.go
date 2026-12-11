@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -17,12 +16,13 @@ import (
 
 // entry is a directory's member as a pane lists it
 type entry struct {
-	name  string
-	dir   bool // a directory, or a link to one
-	link  bool
-	size  int64 // a link's target's
-	mode  fs.FileMode
-	mtime time.Time
+	name     string
+	dir      bool // a directory, or a link to one
+	link     bool
+	size     int64 // a link's target's
+	mode     fs.FileMode
+	mtime    time.Time // modified: for a directory, when an entry came, went or was renamed in it
+	uid, gid uint32
 }
 
 const up = ".." // the first row of every pane but the root's
@@ -65,6 +65,9 @@ type pane struct {
 	stamp   time.Time // the directory's mtime as last read
 	free    uint64    // bytes its file system has free for the user
 	came    []string  // the directories gone up from, the next one down last
+	dirs    int       // the directories listed, counted as read
+	files   int       // the files listed,
+	bytes   int64     // and their sizes summed
 }
 
 // load reads dir into the pane with the cursor on keep where dir holds it; the
@@ -91,6 +94,17 @@ func (p *pane) load(dir, keep string) error {
 		p.anchor, p.scroll.Selection, p.scroll.Offset = "", 0, 0
 	}
 	p.dir, p.entries, p.stamp = dir, es, stamp
+	p.dirs, p.files, p.bytes = 0, 0, 0
+	for _, e := range es {
+		switch {
+		case e.name == up:
+		case e.dir:
+			p.dirs++
+		default:
+			p.files++
+			p.bytes += e.size
+		}
+	}
 	var st syscall.Statfs_t
 	if syscall.Statfs(dir, &st) == nil {
 		p.free = uint64(st.Bavail) * uint64(st.Bsize)
@@ -134,6 +148,9 @@ func readDir(dir string, hidden bool) ([]entry, time.Time, error) {
 		}
 		if info, err := de.Info(); err == nil { // a member gone since the read keeps its name alone
 			e.dir, e.size, e.mode, e.mtime = info.IsDir(), info.Size(), info.Mode(), info.ModTime()
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				e.uid, e.gid = st.Uid, st.Gid
+			}
 		}
 		if e.mode&fs.ModeSymlink != 0 {
 			e.link = true
@@ -250,40 +267,20 @@ func (p *pane) seek(prefix string, step int) bool {
 	return false
 }
 
-// totals counts the directories and files listed and sums the files' sizes;
-// sel counts and sums the selection alike
-func (p *pane) totals() (dirs, files int, size int64, sel int, selSize int64) {
+// selected counts the selection and sums its files' sizes
+func (p *pane) selected() (n int, size int64) {
+	if len(p.sel) == 0 {
+		return 0, 0
+	}
 	for _, e := range p.entries {
-		switch {
-		case e.name == up:
-			continue
-		case e.dir:
-			dirs++
-		default:
-			files++
-			size += e.size
-		}
 		if p.sel[e.name] {
-			sel++
+			n++
 			if !e.dir {
-				selSize += e.size
+				size += e.size
 			}
 		}
 	}
-	return
-}
-
-// decades counts the files by size, under 1 KiB, 10 KiB, 100 KiB and so on up
-// to 1 GiB and over, for the size sparkline
-func (p *pane) decades() []float64 {
-	limits := [...]int64{1 << 10, 10 << 10, 100 << 10, 1 << 20, 10 << 20, 100 << 20, 1 << 30}
-	n := make([]float64, len(limits)+1)
-	for _, e := range p.entries {
-		if !e.dir {
-			n[sort.Search(len(limits), func(k int) bool { return e.size < limits[k] })]++
-		}
-	}
-	return n
+	return n, size
 }
 
 // chdir loads dir into p with the cursor on keep, and says why where it cannot
@@ -415,6 +412,22 @@ func (a *app) cmdParent(terminal.Event) {
 	}
 }
 
+// cmdHome takes the active pane to the home directory
+func (a *app) cmdHome(terminal.Event) {
+	p := a.panes[a.active]
+	home, err := os.UserHomeDir()
+	switch {
+	case err != nil:
+		a.say(tui.ToastError, err.Error())
+	case home != p.dir:
+		if err := p.load(home, ""); err != nil {
+			a.say(tui.ToastError, err.Error())
+			return
+		}
+		p.came = nil
+	}
+}
+
 // up goes from p's directory to dir, an ancestor, the cursor on the way back,
 // which forward then takes down a level at a time: names are those levels
 func (a *app) up(p *pane, dir string, names []string) {
@@ -447,8 +460,12 @@ func (a *app) forward(p *pane) {
 	}
 }
 
+// cmdSwitch gives the keys to the other pane, or to the viewer over it
 func (a *app) cmdSwitch(terminal.Event) {
-	if a.edit == nil {
+	switch {
+	case a.view != nil:
+		a.view.focused = true
+	case a.edit == nil:
 		a.active = a.other()
 	}
 }
