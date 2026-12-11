@@ -311,6 +311,47 @@ func (a *app) viewKey(ev terminal.Event) {
 
 func (a *app) cmdCloseView(terminal.Event) { a.view = nil }
 
+// cmdViewEdit trades the viewer for the editor, over the other pane, as F4 is
+// outside it
+func (a *app) cmdViewEdit(ev terminal.Event) {
+	a.view = nil
+	a.cmdEdit(ev)
+}
+
+func (a *app) cmdReloadView(terminal.Event) {
+	if err := a.view.reload(); err != nil {
+		a.say(tui.ToastError, err.Error())
+	}
+}
+
+// watch reads the file again where its size or its time moved, as a pane reads
+// its directory
+func (v *viewer) watch() {
+	if fi, err := os.Stat(v.path); err == nil && (fi.Size() != v.info.Size() || !fi.ModTime().Equal(v.info.ModTime())) {
+		_ = v.reload()
+	}
+}
+
+// reload reads the file again, the view where it stood, or at the new end where
+// it showed the end, so a file written to as it is viewed is followed; its
+// matches are dropped
+func (v *viewer) reload() error {
+	n, err := openViewer(v.path)
+	if err != nil {
+		return err
+	}
+	end := v.hex && v.cursor >= len(v.data)-1 || !v.hex && v.top+v.rows >= len(v.lines)
+	n.hex, n.left, n.bpr, n.rows = v.hex, v.left, v.bpr, v.rows
+	n.top, n.row = min(v.top, len(n.lines)-1), v.row
+	n.cursor = max(0, min(v.cursor, len(n.data)-1))
+	if end {
+		n.top, n.cursor = max(0, len(n.lines)-n.rows), max(0, len(n.data)-1)
+	}
+	n.follow()
+	*v = *n
+	return nil
+}
+
 func (a *app) cmdHex(terminal.Event) {
 	v := a.view
 	if v.hex = !v.hex; v.hex {

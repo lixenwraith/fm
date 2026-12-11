@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lixenwraith/terminal"
@@ -62,6 +63,8 @@ type pane struct {
 	sort    sortKey
 	hidden  bool      // dot files shown
 	stamp   time.Time // the directory's mtime as last read
+	free    uint64    // bytes its file system has free for the user
+	came    []string  // the directories gone up from, the next one down last
 }
 
 // load reads dir into the pane with the cursor on keep where dir holds it; the
@@ -88,6 +91,10 @@ func (p *pane) load(dir, keep string) error {
 		p.anchor, p.scroll.Selection, p.scroll.Offset = "", 0, 0
 	}
 	p.dir, p.entries, p.stamp = dir, es, stamp
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) == nil {
+		p.free = uint64(st.Bavail) * uint64(st.Bsize)
+	}
 	held := make(map[string]bool, len(es))
 	for _, e := range es {
 		held[e.name] = true
@@ -223,13 +230,20 @@ func (p *pane) anchorRow(row int) int {
 	return row
 }
 
-// seek puts the cursor on the first entry whose name starts with prefix, case
-// aside, and reports whether one does
-func (p *pane) seek(prefix string) bool {
-	prefix = strings.ToLower(prefix)
-	for i, e := range p.entries {
-		if e.name != up && strings.HasPrefix(strings.ToLower(e.name), prefix) {
-			p.move(i)
+// seek puts the cursor on an entry whose name starts with prefix, case aside:
+// the first, or with a step the next past the cursor that way, round the end;
+// it reports whether one does
+func (p *pane) seek(prefix string, step int) bool {
+	prefix, n, from := strings.ToLower(prefix), len(p.entries), 0
+	if step != 0 {
+		from = p.cursor() + step
+	} else {
+		step = 1
+	}
+	for i := range n {
+		k := ((from+i*step)%n + n) % n
+		if e := p.entries[k]; e.name != up && strings.HasPrefix(strings.ToLower(e.name), prefix) {
+			p.move(k)
 			return true
 		}
 	}
@@ -291,6 +305,9 @@ func (a *app) watch() {
 			continue
 		}
 		dir := p.dir
+		if err != nil {
+			p.came = nil
+		}
 		for ; err != nil && filepath.Dir(dir) != dir; _, err = os.Stat(dir) {
 			dir = filepath.Dir(dir)
 		}
@@ -340,6 +357,11 @@ func (a *app) cmdMark(terminal.Event) {
 	p.move(p.cursor() + 1)
 }
 
+func (a *app) cmdToggle(terminal.Event) {
+	p := a.panes[a.active]
+	p.toggle(p.cursor())
+}
+
 func (a *app) cmdAll(terminal.Event) {
 	p := a.panes[a.active]
 	p.span(0, len(p.entries)-1)
@@ -357,37 +379,71 @@ func (a *app) cmdInvert(terminal.Event) {
 	}
 }
 
-// cmdEscape cancels the running job, or else ends the type-ahead's word, or
-// else clears the selection
+// cmdEscape cancels the running job, or else clears the selection
 func (a *app) cmdEscape(terminal.Event) {
-	switch {
-	case a.job != nil:
+	if a.job != nil {
 		a.job.cancel()
-	case a.finding():
-		a.find = ""
-	default:
+	} else {
 		clear(a.panes[a.active].sel)
 	}
 }
 
-func (a *app) cmdOpen(terminal.Event) {
+func (a *app) cmdOpen(ev terminal.Event) {
+	if e, ok := a.panes[a.active].at(); ok && !e.dir {
+		a.cmdView(ev)
+		return
+	}
+	a.cmdInto(ev)
+}
+
+// cmdInto enters the directory under the cursor, `..` going up
+func (a *app) cmdInto(ev terminal.Event) {
 	p := a.panes[a.active]
-	e, ok := p.at()
-	switch {
-	case !ok:
+	switch e, ok := p.at(); {
+	case !ok || !e.dir:
 	case e.name == up:
-		a.cmdParent(terminal.Event{})
-	case e.dir:
-		a.chdir(p, p.path(e.name), "")
+		a.cmdParent(ev)
 	default:
-		a.cmdView(terminal.Event{})
+		a.down(p, e.name)
 	}
 }
 
 func (a *app) cmdParent(terminal.Event) {
 	p := a.panes[a.active]
 	if parent := filepath.Dir(p.dir); parent != p.dir {
-		a.chdir(p, parent, filepath.Base(p.dir))
+		a.up(p, parent, []string{filepath.Base(p.dir)})
+	}
+}
+
+// up goes from p's directory to dir, an ancestor, the cursor on the way back,
+// which forward then takes down a level at a time: names are those levels
+func (a *app) up(p *pane, dir string, names []string) {
+	if err := p.load(dir, names[0]); err != nil {
+		a.say(tui.ToastError, err.Error())
+		return
+	}
+	for i := len(names) - 1; i >= 0; i-- {
+		p.came = append(p.came, names[i])
+	}
+}
+
+// down enters p's directory name, the way back down kept where it is that way
+func (a *app) down(p *pane, name string) {
+	if err := p.load(p.path(name), ""); err != nil {
+		a.say(tui.ToastError, err.Error())
+		return
+	}
+	if n := len(p.came); n > 0 && p.came[n-1] == name {
+		p.came = p.came[:n-1]
+	} else {
+		p.came = nil
+	}
+}
+
+// forward goes back down to where p came up from
+func (a *app) forward(p *pane) {
+	if n := len(p.came); n > 0 {
+		a.down(p, p.came[n-1])
 	}
 }
 
@@ -430,10 +486,10 @@ func (a *app) cmdReload(terminal.Event) {
 	a.watch()
 }
 
-// cmdCompare selects in each pane what the other lacks, and each file later
-// than its namesake there or as old and of another size; a directory on both
-// sides is not looked into
-func (a *app) cmdCompare(terminal.Event) {
+// cmdDiff selects in each pane what the other lacks, and each file later than
+// its namesake there or as old and of another size; a directory on both sides
+// is not looked into
+func (a *app) cmdDiff(terminal.Event) {
 	var n [2]int
 	for i, p := range a.panes {
 		theirs := make(map[string]entry, len(a.panes[1-i].entries))
@@ -456,18 +512,3 @@ func (a *app) cmdCompare(terminal.Event) {
 	a.say(tui.ToastInfo, plural(n[a.active], "entry", "entries")+" here and "+
 		plural(n[a.other()], "entry", "entries")+" there are missing or newer on the other side")
 }
-
-// typeAhead adds a typed letter to the word the cursor seeks
-func (a *app) typeAhead(ev terminal.Event) {
-	if ev.Key != terminal.KeyRune || ev.Modifiers != 0 || ev.Rune < ' ' {
-		return
-	}
-	if !a.finding() {
-		a.find = ""
-	}
-	a.find += string(ev.Rune)
-	a.findAt = time.Now()
-	a.panes[a.active].seek(a.find)
-}
-
-func (a *app) finding() bool { return a.find != "" && time.Since(a.findAt) < findLapse }

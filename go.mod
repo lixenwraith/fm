@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/lixenwraith/color v0.1.8
-	github.com/lixenwraith/terminal v0.9.0
-	github.com/lixenwraith/terminal/window v0.9.0
+	github.com/lixenwraith/terminal v0.10.0
+	github.com/lixenwraith/terminal/window v0.10.0
 )
 
 require (
