@@ -10,12 +10,14 @@ What fm owes, an item a gap, with the smallest change that would close it.
   `golang.org/x/sys`, outside the imports fm allows itself).
 - **Trash.** F8 deletes outright. A move into the XDG trash (`files/` and a
   `.trashinfo` under the user's data directory) would make it undoable there.
-- **Watching.** A pane polls its directory's mtime once a second; inotify or
-  kqueue would see a change at once.
+- **Watching.** A pane polls its directory's mtime once a second, and the viewer
+  its file; inotify or kqueue would see a change at once.
+- **Following a long file.** The viewer reads a file's first 8 MiB, so it follows
+  one larger no further; reading the last 8 MiB of one viewed at its end would.
 - **Editor.** No undo, no search, and a tab shows as one cell: `tui`'s
   `EditorState` has none of them.
-- **Colors.** True color alone; a 256-color and a 16-color palette would follow
-  `tui.ThemeFor`.
+- **Colors and consoles.** True color alone, and Unicode glyphs; 256 colors, 16
+  and a text console's glyphs come with a render of their own in terminal.
 - **Desktop entry.** `fm-gui` has no `.desktop` file or icon to install.
 - **Settings.** The sort, the dot files and the window's size are not kept
   between runs.
