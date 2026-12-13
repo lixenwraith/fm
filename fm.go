@@ -97,7 +97,7 @@ func newApp(term terminal.Terminal, left, right string) (*app, error) {
 		if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
 			dir, keep = filepath.Dir(path), filepath.Base(path)
 		}
-		a.panes[i] = &pane{sel: map[string]bool{}}
+		a.panes[i] = &pane{}
 		if err := a.panes[i].load(dir, keep); err != nil {
 			return nil, err
 		}

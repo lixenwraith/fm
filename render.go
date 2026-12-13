@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,15 +51,33 @@ var th = struct {
 	ageIdle: [2]color.RGB{{R: 130, G: 182, B: 255}, {R: 58, G: 76, B: 122}},
 }
 
-// unitFg colors a size's unit by its magnitude
-var unitFg = map[byte]color.RGB{'K': th.yellow, 'M': th.orange, 'G': th.red, 'T': th.red, 'P': th.red, 'E': th.red}
+// units are the units a size is shown in past its bytes, each 1024 of the
+// one before, and their colors, warmer as sizes grow
+var units = [...]struct {
+	sym string
+	fg  color.RGB
+}{{"K", th.yellow}, {"M", th.orange}, {"G", th.orange}, {"T", th.red}, {"P", th.red}, {"E", th.red}}
 
-// The formats of a date: in a row, in a narrow row, and in full
-const (
-	stamp     = "06 01 02 15:04"
-	stampDay  = "06 01 02"
-	stampLong = "2006 01 02 15:04:05"
-)
+// lowFree colors free space by its share of its file system's room, red as it
+// runs out: the first share it falls under decides
+var lowFree = [...]struct {
+	under float64
+	fg    color.RGB
+}{{0.05, th.red}, {0.10, th.orange}, {0.20, th.yellow}}
+
+// rowLayouts are tried widest first, and the first a row's width reaches is
+// drawn: past the sign and the name, the size in four cells and the date in
+// its layout, a space before each
+var rowLayouts = [...]struct {
+	min   int
+	sized bool
+	date  string
+}{{31, true, " 06 01 02 15:04"}, {25, true, " 06 01 02"}, {15, true, ""}, {0, false, ""}}
+
+const stampLong = "2006 01 02 15:04:05" // a date in full
+
+// blanks is spaces for a pad to slice
+var blanks = strings.Repeat(" ", 32)
 
 // mark is how a row shows what an operation in hand does to it, as a diff shows
 // a line: green comes, red goes, yellow replaces or merges, orange is renamed
@@ -79,29 +97,34 @@ const (
 	markCount
 )
 
-// marks holds each mark's sign, its two leading cells, "" for the transfer's
-// arrows, and its colors
+// marks holds each mark's sign, its two leading cells and a space, "" for the
+// transfer's arrows, and its colors
 var marks = [markCount]struct {
 	sign   string
 	fg, bg color.RGB
 }{
+	markNone:     {"   ", color.RGB{}, color.RGB{}},
 	markAdd:      {"", th.green, color.RGB{R: 26, G: 56, B: 32}},
-	markReplaced: {"--", th.red, color.RGB{R: 68, G: 28, B: 36}},
+	markReplaced: {"-- ", th.red, color.RGB{R: 68, G: 28, B: 36}},
 	markIncoming: {"", th.yellow, color.RGB{R: 60, G: 54, B: 22}},
 	markMerge:    {"", th.yellow, color.RGB{R: 60, G: 54, B: 22}},
-	markSkip:     {"!!", th.red, color.RGB{R: 68, G: 28, B: 36}},
+	markSkip:     {"!! ", th.red, color.RGB{R: 68, G: 28, B: 36}},
 	markGone:     {"", th.red, color.RGB{R: 68, G: 28, B: 36}},
-	markDelete:   {"--", th.red, color.RGB{R: 68, G: 28, B: 36}},
-	markRename:   {"==", th.orange, color.RGB{R: 72, G: 44, B: 22}},
-	markNew:      {"++", th.green, color.RGB{R: 26, G: 56, B: 32}},
+	markDelete:   {"-- ", th.red, color.RGB{R: 68, G: 28, B: 36}},
+	markRename:   {"== ", th.orange, color.RGB{R: 72, G: 44, B: 22}},
+	markNew:      {"++ ", th.green, color.RGB{R: 26, G: 56, B: 32}},
 }
+
+// changeMarks is the mark of each change a transfer makes in its target
+var changeMarks = [...]mark{changeAdd: markAdd, changeReplace: markIncoming, changeMerge: markMerge,
+	changeConflict: markSkip, changeInside: markSkip}
 
 // arrows is a transfer's sign, pointing the way its entries travel
 func (pl *plan) arrows() string {
 	if pl.to < pl.from {
-		return "<<"
+		return "<< "
 	}
-	return ">>"
+	return ">> "
 }
 
 // focus is the pane the keys go to: the editor's, the viewer's while it has
@@ -159,7 +182,8 @@ func (a *app) drawPane(r tui.Region, i int) {
 	if i == a.focus() {
 		border, title = th.active, th.title
 	}
-	target := a.preview != nil && a.preview.op != opDelete && a.preview.to == i
+	pl := a.preview
+	target := pl != nil && pl.op != opDelete && pl.to == i
 	if target {
 		border = th.yellow
 	}
@@ -181,20 +205,23 @@ func (a *app) drawPane(r tui.Region, i int) {
 	list := inner.Sub(0, 0, inner.W-1, inner.H-foot)
 	bar := inner.Sub(inner.W-1, 0, 1, inner.H-foot)
 	a.geom.list[i], a.geom.bar[i] = list, bar
-	items, cursor, field := a.rows(i, list.W-2) // the icon's cell before, a cell of gutter after
-	off := max(0, len(items)-list.H)            // a target shows its end, where the plan's rows are
-	if !target {
-		p.scroll.SetVisible(list.H)
-		p.scroll.SetTotal(len(items))
-		p.scroll.EnsureVisible(cursor)
-		off = p.scroll.Offset
+	g := agesOf(p.dates, time.Now(), i == a.focus())
+	w := list.W - 2 // the icon's cell before, a cell of gutter after
+	var items []tui.ListItem
+	var off, total, cursor, field int
+	if target {
+		items, total = pl.targetRows(w, list.H, g) // its end, where the plan's rows are
+		off, cursor, field = total-len(items), -1, -1
+	} else {
+		items, cursor, field = a.rows(i, w, list.H, g)
+		off, total = p.scroll.Offset, p.scroll.Total
 	}
 	cursorBg := th.cursorIdle
 	if i == a.focus() {
 		cursorBg = th.cursor
 	}
-	list.List(items, cursor, off, tui.ListOpts{CursorBg: cursorBg, DefaultBg: th.bg, IconWidth: 1})
-	bar.ScrollBarStyled(0, off, list.H, len(items), tui.ScrollBarOpts{ThumbFg: border, TrackFg: th.border, HideIdle: true})
+	list.List(items, cursor-off, 0, tui.ListOpts{CursorBg: cursorBg, DefaultBg: th.bg, IconWidth: 1})
+	bar.ScrollBarStyled(0, off, list.H, total, tui.ScrollBarOpts{ThumbFg: border, TrackFg: th.border, HideIdle: true})
 	if y := field - off; field >= 0 && y < list.H {
 		st := tui.DefaultTextFieldStyle()
 		mk := marks[markNew]
@@ -205,7 +232,7 @@ func (a *app) drawPane(r tui.Region, i int) {
 		list.Sub(4, y, list.W-5, 1).TextField(a.field.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true,
 			Style: st, Placeholder: "name"})
 	}
-	a.drawFoot(inner.Sub(0, inner.H-foot, inner.W, foot), i)
+	a.drawFoot(inner.Sub(0, inner.H-foot, inner.W, foot), i, g)
 }
 
 // ages spreads a pane's dates over a ramp of colors by the log of their age, so
@@ -220,21 +247,17 @@ type ages struct {
 
 func logAge(now, t time.Time) float64 { return math.Log(max(now.Sub(t).Seconds(), 1)) }
 
-// agesOf spreads the dates of es, in the ramp of the pane with the keys or of
-// the other
-func agesOf(es []entry, now time.Time, focused bool) ages {
-	g := ages{now: now, ramp: th.ageIdle, lo: math.Inf(1)}
+// agesOf spreads dates, the newest first, in the ramp of the pane with the
+// keys or of the other
+func agesOf(dates []time.Time, now time.Time, focused bool) ages {
+	g := ages{now: now, ramp: th.ageIdle, n: len(dates)}
 	if focused {
 		g.ramp = th.ageKeys
 	}
-	hi := math.Inf(-1)
-	for _, e := range es {
-		if e.name != up && !e.mtime.IsZero() {
-			l := logAge(now, e.mtime)
-			g.lo, hi, g.n = min(g.lo, l), max(hi, l), g.n+1
-		}
+	if g.n > 0 {
+		g.lo = logAge(now, dates[0])
+		g.span = logAge(now, dates[g.n-1]) - g.lo
 	}
-	g.span = hi - g.lo
 	return g
 }
 
@@ -249,95 +272,95 @@ func (g ages) of(t time.Time) color.RGB {
 	return g.at((logAge(g.now, t) - g.lo) / g.span)
 }
 
-// rows lays pane i out for the list, w cells wide: its entries, marked by what
-// an operation in hand does to them, or, as a transfer's target, the entries it
-// leaves as they are with the plan's rows after them. cursor and field are rows,
-// -1 for none.
-func (a *app) rows(i, w int) (items []tui.ListItem, cursor, field int) {
-	p, pl := a.panes[i], a.preview
-	g := agesOf(p.entries, time.Now(), i == a.focus())
-	if pl != nil && pl.op != opDelete && pl.to == i {
-		return a.targetRows(pl, w, g), -1, -1
+// rows lays out the rows of pane i a list h rows tall shows, w cells wide,
+// and scrolls the pane to its cursor: its entries, marked by what an
+// operation in hand does to them, and a directory being made in a row of its
+// own. cursor and field are rows, -1 for none.
+func (a *app) rows(i, w, h int, g ages) (items []tui.ListItem, cursor, field int) {
+	p, pl, f := a.panes[i], a.preview, a.field
+	if pl != nil && pl.from != i {
+		pl = nil
 	}
-	planned := map[string]bool{}
-	if pl != nil && pl.from == i {
-		for _, it := range pl.items {
-			planned[it.name] = true
-		}
+	if f != nil && f.pane != i {
+		f = nil
 	}
+	total, made := len(p.entries), -1 // made is the new directory's row
 	cursor, field = p.cursor(), -1
-	items = make([]tui.ListItem, 0, len(p.entries)+1)
-	for k, e := range p.entries {
-		m := markNone
+	if f != nil && f.name == "" {
+		made = 0
+		if total > 0 && p.entries[0].name == up {
+			made = 1
+		}
+		total++
+		cursor, field = made, made
+	}
+	p.scroll.SetVisible(h)
+	p.scroll.SetTotal(total)
+	p.scroll.EnsureVisible(cursor)
+	off := p.scroll.Offset
+	items = make([]tui.ListItem, 0, min(h, total-off))
+	for k := off; k < min(total, off+h); k++ {
+		j := k
 		switch {
-		case planned[e.name] && pl.op == opDelete:
-			m = markDelete
-		case planned[e.name] && pl.op == opMove:
-			m = markGone
-		case a.field != nil && a.field.pane == i && a.field.name == e.name:
+		case k == made:
+			items = append(items, row(entry{dir: true}, markNew, false, nil, w, g))
+			continue
+		case made >= 0 && k > made:
+			j--
+		}
+		e, m := p.entries[j], markNone
+		switch {
+		case pl != nil && pl.names[e.name]:
+			m = ops[pl.op].mark
+		case f != nil && f.name == e.name:
 			m, field = markRename, k
 		}
-		items = append(items, row(e, m, p.sel[e.name], pl, w, g))
-	}
-	if f := a.field; f != nil && f.pane == i && f.name == "" {
-		at := 0
-		if len(p.entries) > 0 && p.entries[0].name == up {
-			at = 1
-		}
-		items = slices.Insert(items, at, row(entry{dir: true}, markNew, false, nil, w, g))
-		cursor, field = at, at
+		items = append(items, row(e, m, p.sel.has(e.name), pl, w, g))
 	}
 	return items, cursor, field
 }
 
-// targetRows are a transfer's target: the entries the plan leaves as they are,
-// then each one it brings, a replaced one red above its yellow successor
-func (a *app) targetRows(pl *plan, w int, g ages) []tui.ListItem {
-	touched := map[string]bool{}
-	for _, it := range pl.items {
-		if it.old.name != "" {
-			touched[it.name] = true
+// targetRows are the last rows of a transfer's target, as many as a list h
+// rows tall shows, w cells wide: the entries the plan leaves as they are, then
+// each one it brings, a replaced one red above its yellow successor; total is
+// the rows there are
+func (pl *plan) targetRows(w, h int, g ages) (items []tui.ListItem, total int) {
+	total = len(pl.kept) + len(pl.items) + pl.counts[changeReplace]
+	items = make([]tui.ListItem, min(h, total))
+	k := len(items)
+	for j := len(pl.items) - 1; j >= 0 && k > 0; j-- {
+		it := pl.items[j]
+		k--
+		items[k] = row(it.entry, changeMarks[it.change], false, pl, w, g)
+		if it.change == changeReplace && k > 0 {
+			k--
+			items[k] = row(it.old, markReplaced, false, pl, w, g)
 		}
 	}
-	var items []tui.ListItem
-	for _, e := range a.panes[pl.to].entries {
-		if !touched[e.name] {
-			items = append(items, row(e, markNone, false, nil, w, g))
-		}
+	for j := len(pl.kept) - 1; j >= 0 && k > 0; j-- {
+		k--
+		items[k] = row(*pl.kept[j], markNone, false, nil, w, g)
 	}
-	for _, it := range pl.items {
-		switch it.change {
-		case changeAdd:
-			items = append(items, row(it.entry, markAdd, false, pl, w, g))
-		case changeReplace:
-			items = append(items, row(it.old, markReplaced, false, pl, w, g), row(it.entry, markIncoming, false, pl, w, g))
-		case changeMerge:
-			items = append(items, row(it.entry, markMerge, false, pl, w, g))
-		default:
-			items = append(items, row(it.entry, markSkip, false, pl, w, g))
-		}
-	}
-	return items
+	return items, total
 }
 
 // row is an entry's list item w cells wide: its sign, its name and, as room
 // allows, its size, its unit colored, and its date, colored by its age; a
 // directory's size is left blank. A mark of the preview colors the row whole.
 func row(e entry, m mark, selected bool, pl *plan, w int, g ages) tui.ListItem {
-	sign := "  "
-	if m != markNone {
-		if sign = marks[m].sign; sign == "" {
-			sign = pl.arrows()
+	sign := marks[m].sign
+	if sign == "" {
+		sign = pl.arrows()
+	}
+	l := rowLayouts[0]
+	for _, l = range rowLayouts {
+		if w >= l.min {
+			break
 		}
 	}
-	nameW, sized, format := w-3, false, "" // the sign and a space before the name
-	switch {
-	case w >= 31:
-		nameW, sized, format = w-9-len(stamp), true, stamp // a space, the size, a space and the date after
-	case w >= 25:
-		nameW, sized, format = w-9-len(stampDay), true, stampDay
-	case w >= 15:
-		nameW, sized = w-8, true
+	nameW := w - len(sign) - len(l.date)
+	if l.sized {
+		nameW -= 5
 	}
 	name := tui.Style{Fg: th.fg}
 	switch {
@@ -354,21 +377,21 @@ func row(e entry, m mark, selected bool, pl *plan, w int, g ages) tui.ListItem {
 	if selected {
 		name = tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}
 	}
-	spans := []tui.Span{{Text: sign + " "}, {Text: tui.PadRight(tui.Truncate(e.name+suffix(e), max(nameW, 1)), nameW), Style: name}}
-	if sized {
-		spans = append(spans, tui.Span{Text: " "})
-		if e.dir || e.name == up {
-			spans = append(spans, tui.Span{Text: "    "})
-		} else {
-			spans = append(spans, sizeSpans(e.size, 4, tui.Style{Fg: th.fg})...)
-		}
+	spans := make([]tui.Span, 0, 7)
+	spans = append(spans, tui.Span{Text: sign}, tui.Span{Text: tui.PadRight(tui.Truncate(e.name+suffix(e), max(nameW, 1)), nameW), Style: name})
+	switch {
+	case !l.sized:
+	case e.dir || e.name == up:
+		spans = append(spans, tui.Span{Text: blanks[:5]})
+	default:
+		spans = appendSize(append(spans, tui.Span{Text: " "}), e.size, 4, tui.Style{Fg: th.fg})
 	}
-	if format != "" {
-		d := strings.Repeat(" ", len(format))
+	if l.date != "" {
+		d := blanks[:len(l.date)]
 		if !e.mtime.IsZero() {
-			d = e.mtime.Format(format)
+			d = e.mtime.Format(l.date)
 		}
-		spans = append(spans, tui.Span{Text: " " + d, Style: tui.Style{Fg: g.of(e.mtime)}})
+		spans = append(spans, tui.Span{Text: d, Style: tui.Style{Fg: g.of(e.mtime)}})
 	}
 	it := tui.ListItem{Spans: spans}
 	if selected {
@@ -383,17 +406,21 @@ func row(e entry, m mark, selected bool, pl *plan, w int, g ages) tui.ListItem {
 	return it
 }
 
-// sizeSpans is a size w cells wide, right aligned, its number in st and its
-// unit in the unit's color
-func sizeSpans(n int64, w int, st tui.Style) []tui.Span {
-	s := human(n)
-	num, unit := s, ""
-	if c := s[len(s)-1]; c > '9' {
-		num, unit = s[:len(s)-1], s[len(s)-1:]
+// appendSize appends a size w cells wide, right aligned, its number in st and
+// its unit in the unit's color
+func appendSize(spans []tui.Span, n int64, w int, st tui.Style) []tui.Span {
+	var buf [8]byte
+	num, u := appendHuman(buf[:0], n)
+	unit := ""
+	if u >= 0 {
+		unit = units[u].sym
 	}
-	spans := []tui.Span{{Text: tui.PadLeft(num, w-len(unit)), Style: st}}
-	if unit != "" {
-		spans = append(spans, tui.Span{Text: unit, Style: tui.Style{Fg: unitFg[unit[0]], Attr: st.Attr}})
+	if pad := w - len(num) - len(unit); pad > 0 {
+		spans = append(spans, tui.Span{Text: blanks[:pad], Style: st})
+	}
+	spans = append(spans, tui.Span{Text: string(num), Style: st})
+	if u >= 0 {
+		spans = append(spans, tui.Span{Text: unit, Style: tui.Style{Fg: units[u].fg, Attr: st.Attr}})
 	}
 	return spans
 }
@@ -414,15 +441,17 @@ func suffix(e entry) string {
 }
 
 // drawFoot sums pane i up on its last rows: as a target, what the plan does to
-// it; else its counts, its files' size, the selection's and the room left. A
-// second row, where there is one, graphs how its sizes and its ages spread.
-func (a *app) drawFoot(r tui.Region, i int) {
+// it; else its counts, its files' size, the selection's and the room left,
+// colored as it runs low. A second row, where there is one, graphs how its
+// sizes and its ages spread, in g's colors.
+func (a *app) drawFoot(r tui.Region, i int, g ages) {
 	p := a.panes[i]
 	opts := tui.BarOpts{Bg: th.bg, Align: tui.BarAlignLeft, Separator: "  ", Padding: 1}
 	dim, val := tui.Style{Fg: th.dim}, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}
-	free := tui.BarSection{Label: "free ", LabelStyle: dim, Spans: sizeSpans(int64(p.free), 0, tui.Style{Fg: th.fg}), Priority: 0}
+	free := tui.BarSection{Label: "free ", LabelStyle: dim, Value: human(int64(p.free)),
+		ValueStyle: tui.Style{Fg: freeFg(p.free, p.room)}, Priority: 0}
 	if pl := a.preview; pl != nil && pl.op != opDelete && pl.to == i {
-		n := pl.count()
+		n := pl.counts
 		r.StatusBar(0, []tui.BarSection{
 			{Label: "new ", Value: strconv.Itoa(n[changeAdd]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.green, Attr: terminal.AttrBold}},
 			{Label: "replaced ", Value: strconv.Itoa(n[changeReplace]), LabelStyle: dim, ValueStyle: tui.Style{Fg: th.yellow, Attr: terminal.AttrBold}},
@@ -434,18 +463,29 @@ func (a *app) drawFoot(r tui.Region, i int) {
 		sections := []tui.BarSection{
 			{Spans: []tui.Span{{Text: strconv.Itoa(p.dirs), Style: tui.Style{Fg: th.dir, Attr: terminal.AttrBold}}, {Text: noun(p.dirs, " dir", " dirs") + "  ", Style: dim},
 				{Text: strconv.Itoa(p.files), Style: val}, {Text: noun(p.files, " file", " files"), Style: dim}}, Priority: 2},
-			{Spans: sizeSpans(p.bytes, 0, val), Priority: 3},
+			{Spans: appendSize(nil, p.bytes, 0, val), Priority: 3},
 		}
-		if n, size := p.selected(); n > 0 {
+		if n, size := p.sel.count(); n > 0 {
 			sel := tui.Style{Fg: th.selFg, Attr: terminal.AttrBold}
 			sections = append(sections, tui.BarSection{Label: "sel ", LabelStyle: tui.Style{Fg: th.selFg},
-				Spans: append([]tui.Span{{Text: strconv.Itoa(n) + ", ", Style: sel}}, sizeSpans(size, 0, sel)...), Priority: 4})
+				Spans: appendSize([]tui.Span{{Text: strconv.Itoa(n) + ", ", Style: sel}}, size, 0, sel), Priority: 4})
 		}
 		r.StatusBar(0, append(sections, free), opts)
 	}
 	if r.H > 1 {
-		a.drawGraphs(r.Sub(1, 1, r.W-2, 1), p, agesOf(p.entries, time.Now(), i == a.focus()))
+		a.drawGraphs(r.Sub(1, 1, r.W-2, 1), p, g)
 	}
+}
+
+// freeFg is the color of free bytes of room: lowFree's, else th.fg, as where
+// room is unknown
+func freeFg(free, room uint64) color.RGB {
+	for _, l := range lowFree {
+		if float64(free) < l.under*float64(room) {
+			return l.fg
+		}
+	}
+	return th.fg
 }
 
 // drawGraphs graphs on r how p's file sizes and its entries' ages spread, each
@@ -461,32 +501,32 @@ func (a *app) drawGraphs(r tui.Region, p *pane, g ages) {
 	a.drawSizes(r.Sub(0, 0, w, 1), p)
 }
 
-// bins counts xs into n bins between their least and their most, and reports
-// the bounds; equal values fill the first bin
-func bins(xs []float64, n int) (counts []float64, lo, hi float64) {
-	counts, lo, hi = make([]float64, n), math.Inf(1), math.Inf(-1)
-	for _, x := range xs {
-		lo, hi = min(lo, x), max(hi, x)
+// bins counts m values, ascending as x gives them, into the bins of counts
+// between the least and the most, which it reports; equal values fill the
+// first bin. A bin holds the log of its count over the fullest's, and each is
+// found by a search, as a value's bin never falls as the value grows.
+func bins(counts []float64, m int, x func(i int) float64) (lo, hi float64) {
+	n, top, at := len(counts), 0.0, 0
+	lo, hi = x(0), x(m-1)
+	for k := range counts {
+		end := at + sort.Search(m-at, func(i int) bool {
+			return hi > lo && min(int((x(at+i)-lo)/(hi-lo)*float64(n)), n-1) > k
+		})
+		counts[k], at = float64(end-at), end
+		top = max(top, counts[k])
 	}
-	for _, x := range xs {
-		k := 0
-		if hi > lo {
-			k = min(int((x-lo)/(hi-lo)*float64(n)), n-1)
-		}
-		counts[k]++
-	}
-	top := math.Log1p(slices.Max(counts))
+	top = math.Log1p(top)
 	for k, c := range counts {
 		counts[k] = math.Log1p(c) / top
 	}
-	return counts, lo, hi
+	return lo, hi
 }
 
 // graph draws a bar a bin in r from x, each in the color its bin's middle
 // gives, and returns the column after
 func graph(r tui.Region, x int, counts []float64, fg func(mid float64) color.RGB) int {
-	for k, c := range counts {
-		r.Sparkline(x+k, 0, 1, []float64{c}, tui.SparklineOpts{Max: 1, Gaps: true,
+	for k := range counts {
+		r.Sparkline(x+k, 0, 1, counts[k:k+1], tui.SparklineOpts{Max: 1, Gaps: true,
 			Style: tui.Style{Fg: fg((float64(k) + 0.5) / float64(len(counts)))}})
 	}
 	return x + len(counts)
@@ -494,28 +534,21 @@ func graph(r tui.Region, x int, counts []float64, fg func(mid float64) color.RGB
 
 // drawSizes graphs the files' sizes by the log of their size
 func (a *app) drawSizes(r tui.Region, p *pane) {
-	var xs []float64
-	for _, e := range p.entries {
-		if !e.dir && e.name != up {
-			xs = append(xs, math.Log2(float64(e.size)+1))
-		}
-	}
-	x, n := 5, r.W-15 // the label, and the bars between the ends' sizes
-	if len(xs) == 0 || n < 4 {
+	x, n, m := 5, r.W-15, len(p.sizes) // the label, and the bars between the ends' sizes
+	if m == 0 || n < 4 {
 		return
 	}
 	r.Text(0, 0, "size", th.dim, th.bg, terminal.AttrNone)
-	counts, lo, hi := bins(xs, n)
-	size := func(l float64) int64 { return int64(math.Round(math.Exp2(l) - 1)) }
-	x = r.Spans(x, 0, sizeSpans(size(lo), 4, tui.Style{Fg: th.fg}))
+	counts := make([]float64, n)
+	lo, hi := bins(counts, m, func(i int) float64 { return math.Log2(float64(p.sizes[i]) + 1) })
+	x = r.Spans(x, 0, appendSize(nil, p.sizes[0], 4, tui.Style{Fg: th.fg}))
 	x = graph(r, x+1, counts, func(mid float64) color.RGB {
-		s := human(size(lo + mid*(hi-lo)))
-		if c, ok := unitFg[s[len(s)-1]]; ok {
-			return c
+		if _, u := scale(int64(math.Round(math.Exp2(lo+mid*(hi-lo)) - 1))); u >= 0 {
+			return units[u].fg
 		}
 		return th.fg
 	})
-	r.Spans(x+1, 0, sizeSpans(size(hi), 4, tui.Style{Fg: th.fg}))
+	r.Spans(x+1, 0, appendSize(nil, p.sizes[m-1], 4, tui.Style{Fg: th.fg}))
 }
 
 // drawAges graphs the entries' dates by the log of their age, the newest
@@ -526,17 +559,11 @@ func (a *app) drawAges(r tui.Region, p *pane, g ages) {
 		return
 	}
 	r.Text(0, 0, "age", th.dim, th.bg, terminal.AttrNone)
-	xs := make([]float64, 0, g.n)
-	for _, e := range p.entries {
-		if e.name != up && !e.mtime.IsZero() {
-			xs = append(xs, logAge(g.now, e.mtime))
-		}
-	}
-	counts, lo, hi := bins(xs, n)
-	age := func(l float64) string { return shortAge(time.Duration(math.Exp(l) * float64(time.Second))) }
-	r.TextFit(x, 0, 4, age(lo), tui.AlignRight, tui.Style{Fg: g.at(0), Bg: th.bg})
+	counts := make([]float64, n)
+	bins(counts, g.n, func(i int) float64 { return logAge(g.now, p.dates[i]) })
+	r.TextFit(x, 0, 4, shortAge(g.now.Sub(p.dates[0])), tui.AlignRight, tui.Style{Fg: g.at(0), Bg: th.bg})
 	x = graph(r, x+5, counts, g.at)
-	r.Text(x+1, 0, age(hi), g.at(1), th.bg, terminal.AttrNone)
+	r.Text(x+1, 0, shortAge(g.now.Sub(p.dates[g.n-1])), g.at(1), th.bg, terminal.AttrNone)
 }
 
 // shortAge is an age in four cells at most: now, minutes, hours, days, months
@@ -622,7 +649,7 @@ func (a *app) drawFind(r tui.Region) {
 	st.TextFg, st.TextBg, st.CursorFg, st.CursorBg = th.fg, th.status, th.status, th.fg
 	fw := max(1, min(40, r.W-20))
 	r.Sub(7, 0, fw, 1).TextField(f.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true, Style: st})
-	if e, ok := a.panes[a.active].at(); !ok || !strings.HasPrefix(strings.ToLower(e.name), strings.ToLower(f.tf.Value())) {
+	if e, ok := a.panes[a.active].at(); !ok || !hasPrefixFold(e.name, f.tf.Value()) {
 		r.Text(8+fw, 0, "no match", th.red, th.status, terminal.AttrNone)
 	}
 }
@@ -648,10 +675,10 @@ func (a *app) drawEntry(r tui.Region, p *pane, e entry) {
 	case e.size < 1000:
 		secs = append(secs, tui.BarSection{Value: sizeLong(e.size), ValueStyle: tui.Style{Fg: th.fg, Attr: terminal.AttrBold}, Priority: 2})
 	default:
-		secs = append(secs, tui.BarSection{Spans: append(sizeSpans(e.size, 0, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}),
+		secs = append(secs, tui.BarSection{Spans: append(appendSize(nil, e.size, 0, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}),
 			tui.Span{Text: " " + sizeLong(e.size), Style: dim}), Priority: 2})
 	}
-	g := agesOf(p.entries, time.Now(), true)
+	g := agesOf(p.dates, time.Now(), true)
 	secs = append(secs, tui.BarSection{Value: e.mtime.Format(stampLong), ValueStyle: tui.Style{Fg: g.of(e.mtime)}, Priority: 1},
 		tui.BarSection{Spans: name, Priority: 3})
 	r.StatusBar(0, secs, tui.BarOpts{Bg: th.status, Align: tui.BarAlignLeft, Separator: "  "})
@@ -873,18 +900,39 @@ func chordName(c chord) string {
 // human is a size in four cells at most: the bytes under 1000, else K, M, G, T,
 // P or E of 1024 each, with a tenth under 10
 func human(n int64) string {
+	var buf [8]byte
+	b, u := appendHuman(buf[:0], n)
+	if u >= 0 {
+		b = append(b, units[u].sym...)
+	}
+	return string(b)
+}
+
+// appendHuman appends a size's number as human writes it, and returns its
+// unit's index in units, -1 for bytes
+func appendHuman(b []byte, n int64) ([]byte, int) {
+	f, u := scale(n)
+	switch {
+	case u < 0:
+		return strconv.AppendInt(b, n, 10), u
+	case f < 9.95:
+		return strconv.AppendFloat(b, f, 'f', 1, 64), u
+	}
+	return strconv.AppendFloat(b, f, 'f', 0, 64), u
+}
+
+// scale is a size in the unit human writes it in, and that unit's index in
+// units: -1 for the bytes under 1000, else the least that brings it under 999.5
+func scale(n int64) (float64, int) {
 	if n < 1000 {
-		return strconv.FormatInt(n, 10)
+		return float64(n), -1
 	}
-	f, unit := float64(n)/1024, 0
-	for f >= 999.5 && unit < 5 {
+	f, u := float64(n)/1024, 0
+	for f >= 999.5 && u < len(units)-1 {
 		f /= 1024
-		unit++
+		u++
 	}
-	if f < 9.95 {
-		return fmt.Sprintf("%.1f%c", f, "KMGTPE"[unit])
-	}
-	return fmt.Sprintf("%.0f%c", f, "KMGTPE"[unit])
+	return f, u
 }
 
 // sizeLong is a size to the byte, its thousands apart

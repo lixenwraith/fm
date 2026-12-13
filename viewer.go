@@ -228,29 +228,33 @@ func isBinary(b []byte) bool {
 	return bad*10 > n*3
 }
 
-// line is line k as text: its ending dropped, its tabs to the next fourth column
-func (v *viewer) line(k int) string {
+// line appends line k as text to b from column left, as far as w columns and
+// one more, so a cut shows: its ending dropped, its tabs to the next fourth
+// column
+func (v *viewer) line(b []byte, k, left, w int) []byte {
 	end := len(v.data)
 	if k+1 < len(v.lines) {
 		end = v.lines[k+1]
 	}
-	b := bytes.TrimRight(v.data[v.lines[k]:end], "\r\n")
-	if bytes.IndexByte(b, '\t') < 0 {
-		return string(b)
-	}
-	var sb strings.Builder
-	col := 0
-	for _, r := range string(b) {
+	s, col := bytes.TrimRight(v.data[v.lines[k]:end], "\r\n"), 0
+	for len(s) > 0 {
+		r, size := utf8.DecodeRune(s)
+		s = s[size:]
+		n := 1
 		if r == '\t' {
-			n := 4 - col%4
-			sb.WriteString(strings.Repeat(" ", n))
-			col += n
-		} else {
-			sb.WriteRune(r)
+			r, n = ' ', 4-col%4
+		}
+		for ; n > 0; n-- {
+			if col > left+w {
+				return b
+			}
+			if col >= left {
+				b = utf8.AppendRune(b, r)
+			}
 			col++
 		}
 	}
-	return sb.String()
+	return b
 }
 
 func (v *viewer) lineOf(off int) int { return sort.SearchInts(v.lines, off+1) - 1 }
@@ -713,6 +717,7 @@ func (v *viewer) drawText(r tui.Region) {
 	if v.match >= 0 {
 		cur = v.lineOf(v.starts[v.match])
 	}
+	var b []byte
 	for y := 0; y < r.H && v.top+y < len(v.lines); y++ {
 		k, bg := v.top+y, th.bg
 		if k == cur {
@@ -720,15 +725,8 @@ func (v *viewer) drawText(r tui.Region) {
 			r.Sub(0, y, r.W, 1).Fill(bg)
 		}
 		r.Number(0, y, gut-1, k+1, tui.Style{Fg: th.dim, Bg: bg})
-		s := v.line(k)
-		for range v.left {
-			_, n := utf8.DecodeRuneInString(s)
-			if n == 0 {
-				break
-			}
-			s = s[n:]
-		}
-		r.TextFit(gut, y, r.W-gut, s, tui.AlignLeft, tui.Style{Fg: th.fg, Bg: bg})
+		b = v.line(b[:0], k, v.left, r.W-gut)
+		r.TextFit(gut, y, r.W-gut, string(b), tui.AlignLeft, tui.Style{Fg: th.fg, Bg: bg})
 	}
 }
 

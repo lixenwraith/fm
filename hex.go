@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +70,7 @@ func fitHex(w, digits int) (hexLayout, bool) {
 // offsetDigits is the even number of hex digits, four at least, the last of n
 // offsets takes
 func offsetDigits(n int) int {
-	d := len(fmt.Sprintf("%x", max(n-1, 0)))
+	d := max(1, (bits.Len(uint(max(n-1, 0)))+3)/4)
 	return max(4, d+d%2)
 }
 
@@ -268,7 +269,9 @@ func (h *hexView) draw(r tui.Region, hl func(off int) (color.RGB, bool)) {
 			break
 		}
 		if lay.offset {
-			r.Text(0, y, fmt.Sprintf("%0*x", digits, base), th.dim, th.bg, terminal.AttrNone)
+			for d := range digits {
+				r.CellStyled(d, y, hexDigit(byte(base>>(4*(digits-1-d)))&0xf), tui.Style{Fg: th.dim, Bg: th.bg})
+			}
 		}
 		for i := 0; i < lay.bpr && base+i < len(h.data); i++ {
 			off, b := base+i, h.data[base+i]

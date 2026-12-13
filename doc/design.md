@@ -49,16 +49,21 @@ decides.
   each in the order of `sorts` (F9: name, size largest first, time newest first).
 - The cursor and the scroll are a `tui.ScrollState`, the rows a `tui.List` whose
   items carry a selection or a mark in their `Bg`, the scrollbar `tui.ScrollBar`
-  driven by `tui.ScrollDrag`.
+  driven by `tui.ScrollDrag`. A frame lays out only the rows the list shows,
+  and nothing else it draws walks the entries, so it costs the same for ten
+  entries or a million: 160 by 50 cells, both panes on 100 000 files, a seventh
+  of them selected, draw in 0.18 ms with 374 allocations, where laying out
+  every row took 320 ms and 2.1 million. Reading that directory takes 430 ms,
+  down from 710 ms with names lowered to compare, the rest the kernel's lstat.
 - `fm [left [right]]`: each pane on the directory named, or on a file's with
   the cursor on it, else on the current one; arguments past the second are
   ignored. `~` takes the active pane home.
 - A row is a `tui.ListItem` of spans: its sign, its name, and as the width
-  allows its size in four cells, the unit yellow for K, orange for M and red
-  past, and its date as `YY MM DD HH:MM`, or `YY MM DD` where room is short; a
-  cell of gutter is left before the scrollbar. A directory's size is blank: its
-  color and its `/` say what it is, and counting what it holds would cost a
-  read of each directory listed.
+  allows its size in four cells, the unit yellow for K, orange for M and G and
+  red past, and its date as `YY MM DD HH:MM`, or `YY MM DD` where room is short
+  (`rowLayouts`); a cell of gutter is left before the scrollbar. A directory's
+  size is blank: its color and its `/` say what it is, and counting what it
+  holds would cost a read of each directory listed.
 - The date is the modification time. A directory's moves when an entry comes,
   goes or is renamed in it, not when a file inside it is written; a creation
   time would need Linux's `statx`, which the standard library lacks.
@@ -70,13 +75,20 @@ decides.
   where nothing is selected.
 - The foot's first row counts the directories and files and sums the files'
   sizes, as the directory is read rather than each frame, then the
-  selection's, and the free space of the pane's file system. A pane eight rows
-  tall or more graphs on a second how its files' sizes and its dates spread:
-  each a bin a cell on a log scale, of the size and of the age, between the
-  least and the most, which it names at its ends; a bar is as high as the log
-  of its count, so a lone file at an end shows, and an empty bin is blank
-  (`tui.SparklineOpts.Gaps`). A size's bar takes its unit's color, an age's its
-  dates'. A narrow pane graphs the sizes alone.
+  selection's, summed as it changes, and the free space of the pane's file
+  system, whole in the color of its share of the room there (`lowFree`):
+  yellow under a fifth, orange under a tenth, red under a twentieth. The room
+  is the bytes used and free, as df's Use% counts them, root's reserve aside.
+  A unit's color tells a size's magnitude; the free space's tells how low it
+  runs, which a unit cannot for a few bytes left.
+- A pane eight rows tall or more graphs on a second row how its files' sizes
+  and its dates spread: each a bin a cell on a log scale, of the size and of
+  the age, between the least and the most, which it names at its ends; a bar
+  is as high as the log of its count, so a lone file at an end shows, and an
+  empty bin is blank (`tui.SparklineOpts.Gaps`). A size's bar takes its
+  unit's color, an age's its dates'. A narrow pane graphs the sizes alone. The
+  sizes and the dates are sorted as the directory is read, and a bin's count
+  is found by a search, as ages move with the clock.
 - ← or the back button goes up, the cursor on the directory left; → or Enter
   goes into the one under the cursor, and the forward button back down the way
   the pane came up, a level a press. A click on a directory of the path on the
@@ -115,12 +127,12 @@ decides.
   - merge: a directory into a directory;
   - conflict: a directory against anything else, left out;
   - inside: a directory into itself or below it, links resolved, left out.
-- The target pane shows the plan after the entries it leaves as they are,
-  scrolled to its end, each row in its mark from `marks`: new green `>>`; a
-  replaced file red `--` above its successor in yellow `>>`; a merge yellow
-  `>>`; left out red `!!`. The arrows point the way the entries travel. A move
-  marks its sources red, and the target's foot counts each change beside the
-  free space.
+- The target pane shows the plan after the entries it leaves as they are, as
+  the target held them when the plan was made, scrolled to its end, each row in
+  its mark from `marks`: new green `>>`; a replaced file red `--` above its
+  successor in yellow `>>`; a merge yellow `>>`; left out red `!!`. The arrows
+  point the way the entries travel. A move marks its sources red, and the
+  target's foot counts each change beside the free space.
 - A drag previews while the pointer is over the other pane: a move, or a copy
   while Ctrl is held, as each report's modifiers say; the release's decide. F5
   and F6 preview the same and wait for Enter; F8 marks its entries red `--` and
@@ -161,7 +173,9 @@ decides.
   folder reads only where it stops (Midnight Commander's quick view); Tab or a
   click on the viewer gives it the keys again. A transfer closes it, so its
   target pane shows the plan.
-- Text: line numbers, tabs to every fourth column, ← and → scroll by 8.
+- Text: line numbers, tabs to every fourth column, ← and → scroll by 8; a
+  frame reads of each line no more than it shows: an 8 MiB file of one line
+  draws 80 by 40 cells in 2 µs, where reading it whole took 62 ms.
 - An image is one whose bytes make a PNG, JPEG or GIF, up to 64 Mi pixels, or an
   `.aimg` or `.aimgz`: `lixenwraith/ascimage` draws it in quadrant cells,
   converting only the cells shown, fit to the pane or at a zoom of 1:1 (`+ -`

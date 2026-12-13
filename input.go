@@ -1,7 +1,6 @@
 package fm
 
 import (
-	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -323,11 +322,11 @@ const (
 type gesture struct {
 	kind   gestureKind
 	pane   int
-	row    int             // the entry pressed
-	y      int             // the screen row pressed
-	was    bool            // the entry pressed was selected before the press
-	base   map[string]bool // the selection before a paint, which Ctrl or Shift keeps
-	px, py int             // the pointer
+	row    int       // the entry pressed
+	y      int       // the screen row pressed
+	was    bool      // the entry pressed was selected before the press
+	base   selection // the selection before a paint, which Ctrl or Shift keeps
+	px, py int       // the pointer
 	mods   terminal.Modifier
 	thumb  tui.ScrollDrag
 }
@@ -420,7 +419,7 @@ func (a *app) press(ev terminal.Event) {
 	row := p.scroll.Offset + y - list.Y
 	if row >= len(p.entries) {
 		if ev.Modifiers == 0 && ev.MouseBtn == terminal.MouseBtnLeft {
-			clear(p.sel)
+			p.sel.clear()
 		}
 		return
 	}
@@ -437,21 +436,23 @@ func (a *app) press(ev terminal.Event) {
 	if !p.selectable(row) {
 		return
 	}
-	name := p.entries[row].name
+	e := p.entries[row]
 	switch {
 	case ev.MouseBtn == terminal.MouseBtnMiddle:
 		p.toggle(row)
 	case ev.MouseBtn == terminal.MouseBtnRight || ev.Modifiers&terminal.ModShift != 0:
 		p.span(p.anchorRow(row), row)
-	case ev.Modifiers&terminal.ModCtrl != 0 || p.sel[name]:
-		a.g = gesture{kind: gesturePending, pane: i, row: row, y: y, was: p.sel[name], mods: ev.Modifiers}
-		if !p.sel[name] {
-			p.sel[name], p.anchor = true, name
+	case ev.Modifiers&terminal.ModCtrl != 0 || p.sel.has(e.name):
+		a.g = gesture{kind: gesturePending, pane: i, row: row, y: y, was: p.sel.has(e.name), mods: ev.Modifiers}
+		if !p.sel.has(e.name) {
+			p.sel.add(e)
+			p.anchor = e.name
 		}
 	default:
-		a.g = gesture{kind: gesturePaint, pane: i, row: row, y: y, py: y, base: maps.Clone(p.sel)}
-		clear(p.sel)
-		p.sel[name], p.anchor = true, name
+		a.g = gesture{kind: gesturePaint, pane: i, row: row, y: y, py: y, base: p.sel.clone()}
+		p.sel.clear()
+		p.sel.add(e)
+		p.anchor = e.name
 	}
 }
 
@@ -492,9 +493,9 @@ func (a *app) paint() {
 		y = list.Y + list.H - 1
 	}
 	row := min(p.scroll.Offset+y-list.Y, len(p.entries)-1)
-	clear(p.sel)
+	p.sel.clear()
 	if g.mods&(terminal.ModCtrl|terminal.ModShift) != 0 {
-		maps.Copy(p.sel, g.base)
+		p.sel.union(g.base)
 	}
 	p.span(g.row, row)
 	p.scroll.Selection = row
@@ -535,13 +536,14 @@ func (a *app) release(ev terminal.Event) {
 		if !p.selectable(g.row) {
 			return
 		}
-		name := p.entries[g.row].name
+		e := p.entries[g.row]
 		switch {
 		case ev.Modifiers&terminal.ModCtrl != 0 && g.was:
-			delete(p.sel, name)
+			p.sel.drop(e.name)
 		case ev.Modifiers&terminal.ModCtrl == 0 && g.was:
-			clear(p.sel)
-			p.sel[name], p.anchor = true, name
+			p.sel.clear()
+			p.sel.add(e)
+			p.anchor = e.name
 		}
 	case gestureDrag:
 		a.aim(ev) // the modifiers the release carries decide

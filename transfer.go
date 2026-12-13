@@ -27,11 +27,15 @@ const (
 	opDelete
 )
 
-// ops holds each op's words as the status line and the toasts say them
-var ops = [...]struct{ verb, does, doing, done string }{
-	opCopy:   {"Copy", "copies", "copying", "Copied"},
-	opMove:   {"Move", "moves", "moving", "Moved"},
-	opDelete: {"Delete", "deletes", "deleting", "Deleted"},
+// ops holds each op's words as the status line and the toasts say them, and
+// the mark it gives the entries it takes
+var ops = [...]struct {
+	verb, does, doing, done string
+	mark                    mark
+}{
+	opCopy:   {"Copy", "copies", "copying", "Copied", markNone},
+	opMove:   {"Move", "moves", "moving", "Moved", markGone},
+	opDelete: {"Delete", "deletes", "deleting", "Deleted", markDelete},
 }
 
 // change is what a transfer does to the target's entry of the same name
@@ -59,6 +63,9 @@ type plan struct {
 	from, to int
 	src, dst string
 	items    []item
+	counts   [changeInside + 1]int // the items by change
+	names    map[string]bool       // the items' names, where the op marks them
+	kept     []*entry              // the target's entries it leaves as they are, which its preview lists first
 }
 
 // chunk is what a copy writes between two looks at its cancel and its counters
@@ -82,21 +89,47 @@ func (a *app) planFor(o op, from int) (*plan, string) {
 	case o != opDelete && a.panes[to].dir == src.dir:
 		return nil, "Both panes show this directory"
 	}
-	return makePlan(o, from, to, src.dir, es, a.panes[to].dir), ""
+	pl := makePlan(o, from, to, src.dir, es, a.panes[to].dir)
+	if o != opDelete {
+		pl.keep(a.panes[to].entries)
+	}
+	return pl, ""
 }
 
 // makePlan reads each entry's namesake in dst, never through a link: a link
 // where a directory would merge is a conflict, not a way in
 func makePlan(o op, from, to int, src string, es []entry, dst string) *plan {
 	pl := &plan{op: o, from: from, to: to, src: src, dst: dst}
+	if ops[o].mark != markNone {
+		pl.names = make(map[string]bool, len(es))
+	}
 	for _, e := range es {
 		it := item{entry: e}
 		if o != opDelete {
 			it.change = classify(filepath.Join(src, e.name), filepath.Join(dst, e.name), e, &it.old)
 		}
 		pl.items = append(pl.items, it)
+		pl.counts[it.change]++
+		if pl.names != nil {
+			pl.names[e.name] = true
+		}
 	}
 	return pl
+}
+
+// keep notes which of es, the target's entries, the plan leaves as they are
+func (pl *plan) keep(es []entry) {
+	touched := make(map[string]bool, len(pl.items))
+	for _, it := range pl.items {
+		if it.old.name != "" {
+			touched[it.name] = true
+		}
+	}
+	for k := range es {
+		if !touched[es[k].name] {
+			pl.kept = append(pl.kept, &es[k])
+		}
+	}
 }
 
 func classify(from, to string, e entry, old *entry) change {
@@ -128,14 +161,6 @@ func inside(path, root string) bool {
 		path = filepath.Join(d, filepath.Base(path))
 	}
 	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
-}
-
-// count tallies a plan's items by change
-func (pl *plan) count() (n [changeInside + 1]int) {
-	for _, it := range pl.items {
-		n[it.change]++
-	}
-	return
 }
 
 // job runs a plan on a goroutine of its own; the event loop reads its counters
@@ -481,7 +506,7 @@ func (a *app) finish() {
 		p.stamp = time.Time{}
 		a.chdir(p, p.dir, keep)
 	}
-	clear(a.panes[pl.from].sel)
+	a.panes[pl.from].sel.clear()
 	n := len(pl.items)
 	whole := n - j.bad - j.skipped
 	msg := ops[pl.op].done + " " + plural(whole, "entry", "entries")

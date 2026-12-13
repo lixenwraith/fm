@@ -1,6 +1,7 @@
 package fm
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lixenwraith/color"
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/tui"
 )
@@ -63,7 +65,7 @@ func (a *app) tap(t *testing.T, mod terminal.Modifier, i int, name string) {
 	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, mod, i, name)
 }
 
-func selection(p *pane) string { return strings.Join(slices.Sorted(maps.Keys(p.sel)), " ") }
+func selected(p *pane) string { return strings.Join(slices.Sorted(maps.Keys(p.sel.sizes)), " ") }
 
 // rowText is a list row's text, its spans joined
 func rowText(it tui.ListItem) string {
@@ -85,7 +87,7 @@ func TestPressAndDragSelectTheRowsPassed(t *testing.T) {
 	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, 0, 0, "d")
 	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, 0, 0, "a")
 	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, 0, 0, "a")
-	if got := selection(a.panes[0]); got != "a b c" {
+	if got := selected(a.panes[0]); got != "a b c" {
 		t.Fatalf("selected %q, want a b c", got)
 	}
 }
@@ -99,20 +101,20 @@ func TestModifiedClicksAddToTheSelection(t *testing.T) {
 	p := a.panes[0]
 	a.tap(t, 0, 0, "a")
 	a.tap(t, terminal.ModCtrl, 0, "c")
-	if got := selection(p); got != "a c" {
+	if got := selected(p); got != "a c" {
 		t.Fatalf("after Ctrl+click: %q", got)
 	}
 	a.tap(t, terminal.ModShift, 0, "e")
-	if got := selection(p); got != "a c d e" {
+	if got := selected(p); got != "a c d e" {
 		t.Fatalf("after Shift+click from c: %q", got)
 	}
 	a.tap(t, terminal.ModCtrl, 0, "a")
 	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnRight, 0, 0, "f")
-	if got := selection(p); got != "c d e f" {
+	if got := selected(p); got != "c d e f" {
 		t.Fatalf("after Ctrl+click on a and a right click on f, from c: %q", got)
 	}
 	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnMiddle, 0, 0, "d")
-	if got := selection(p); got != "c e f" {
+	if got := selected(p); got != "c e f" {
 		t.Fatalf("after a middle click on d: %q", got)
 	}
 }
@@ -130,12 +132,12 @@ func TestAModifierCountsFromWhenItIsHeld(t *testing.T) {
 	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, 0, 0, "d")
 	a.pointer(t, terminal.MouseActionDrag, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
 	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
-	if got := selection(p); got != "a c d" {
+	if got := selected(p); got != "a c d" {
 		t.Fatalf("a paint that got Ctrl: %q", got)
 	}
 	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnLeft, 0, 0, "d")
 	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, terminal.ModCtrl, 0, "d")
-	if got := selection(p); got != "a c" {
+	if got := selected(p); got != "a c" {
 		t.Fatalf("a press on d let go with Ctrl: %q", got)
 	}
 }
@@ -168,7 +170,7 @@ func TestTheFindBoxKeepsItsKeys(t *testing.T) {
 }
 
 // A transfer's target lists the entries the plan leaves as they are first, and
-// the plan's rows after them
+// the plan's rows after them; a list too short for them shows their end
 func TestTheTargetListsThePlanAfterItsEntries(t *testing.T) {
 	left, right := t.TempDir(), t.TempDir()
 	files(t, left, "new", "same")
@@ -176,13 +178,15 @@ func TestTheTargetListsThePlanAfterItsEntries(t *testing.T) {
 	a := testApp(t, left, right)
 	a.cmdAll(terminal.Event{})
 	a.cmdCopy(terminal.Event{})
-	items := a.targetRows(a.preview, 40, ages{})
-	var signs []string
-	for _, it := range items {
-		signs = append(signs, strings.Fields(rowText(it))[0])
-	}
-	if got := strings.Join(signs, " "); got != ".. a z >> -- >>" {
-		t.Fatalf("rows lead with %q", got)
+	for h, want := range map[int]string{10: ".. a z >> -- >>", 4: "z >> -- >>", 2: "-- >>", 1: ">>"} {
+		items, total := a.preview.targetRows(40, h, ages{})
+		var signs []string
+		for _, it := range items {
+			signs = append(signs, strings.Fields(rowText(it))[0])
+		}
+		if got := strings.Join(signs, " "); got != want || total != 6 {
+			t.Fatalf("%d rows tall: %q of %d", h, got, total)
+		}
 	}
 }
 
@@ -252,11 +256,11 @@ func TestAClickInTheSelectionNarrowsItOnRelease(t *testing.T) {
 	a := testApp(t, left, t.TempDir())
 	a.cmdAll(terminal.Event{})
 	a.pointer(t, terminal.MouseActionPress, terminal.MouseBtnLeft, 0, 0, "b")
-	if got := selection(a.panes[0]); got != "a b c" {
+	if got := selected(a.panes[0]); got != "a b c" {
 		t.Fatalf("pressed: %q", got)
 	}
 	a.pointer(t, terminal.MouseActionRelease, terminal.MouseBtnLeft, 0, 0, "b")
-	if got := selection(a.panes[0]); got != "b" {
+	if got := selected(a.panes[0]); got != "b" {
 		t.Fatalf("released: %q", got)
 	}
 }
@@ -277,7 +281,7 @@ func TestADropRunsThePlanItPreviews(t *testing.T) {
 	over := terminal.Event{Type: terminal.EventMouse, MouseAction: terminal.MouseActionDrag, MouseBtn: terminal.MouseBtnLeft,
 		MouseX: a.geom.list[1].X + 3, MouseY: a.geom.list[1].Y + 2}
 	a.handle(over)
-	if pl := a.preview; pl == nil || pl.op != opMove || pl.count()[changeAdd] != 1 || pl.count()[changeReplace] != 1 {
+	if pl := a.preview; pl == nil || pl.op != opMove || pl.counts[changeAdd] != 1 || pl.counts[changeReplace] != 1 {
 		t.Fatalf("plain drag previews %+v", a.preview)
 	}
 	over.Modifiers = terminal.ModCtrl
@@ -451,7 +455,7 @@ func TestDiffSelectsWhatIsMissingOrNewer(t *testing.T) {
 	}
 	a := testApp(t, left, right)
 	a.cmdDiff(terminal.Event{})
-	if l, r := selection(a.panes[0]), selection(a.panes[1]); l != "newer only-left" || r != "only-right" {
+	if l, r := selected(a.panes[0]), selected(a.panes[1]); l != "newer only-left" || r != "only-right" {
 		t.Fatalf("left %q, right %q", l, r)
 	}
 }
@@ -493,13 +497,13 @@ func TestARowFillsItsWidthAndLeavesADirectorysSizeBlank(t *testing.T) {
 // scale would crowd it into the newest shade
 func TestADateDarkensByTheLogOfItsAge(t *testing.T) {
 	now := time.Now()
-	es := []entry{{mtime: now.Add(-time.Minute)}, {mtime: now.Add(-24 * time.Hour)}, {mtime: now.Add(-10 * 365 * 24 * time.Hour)}}
-	g := agesOf(es, now, true)
-	if g.of(es[0].mtime) != th.ageKeys[0] || g.of(es[2].mtime) != th.ageKeys[1] {
-		t.Fatalf("the ends %v %v, want %v", g.of(es[0].mtime), g.of(es[2].mtime), th.ageKeys)
+	dates := []time.Time{now.Add(-time.Minute), now.Add(-24 * time.Hour), now.Add(-10 * 365 * 24 * time.Hour)}
+	g := agesOf(dates, now, true)
+	if g.of(dates[0]) != th.ageKeys[0] || g.of(dates[2]) != th.ageKeys[1] {
+		t.Fatalf("the ends %v %v, want %v", g.of(dates[0]), g.of(dates[2]), th.ageKeys)
 	}
 	ramp := th.ageKeys
-	f := float64(int(ramp[0].G)-int(g.of(es[1].mtime).G)) / float64(int(ramp[0].G)-int(ramp[1].G))
+	f := float64(int(ramp[0].G)-int(g.of(dates[1]).G)) / float64(int(ramp[0].G)-int(ramp[1].G))
 	if f < 1.0/3 || f > 2.0/3 {
 		t.Fatalf("a day is %.2f along the ramp", f)
 	}
@@ -513,7 +517,8 @@ func TestALoneSizeStandsApartInTheGraph(t *testing.T) {
 		xs = append(xs, math.Log2(1<<20+1))
 	}
 	xs = append(xs, math.Log2(1<<40+1))
-	counts, _, _ := bins(xs, 20)
+	counts := make([]float64, 20)
+	bins(counts, len(xs), func(i int) float64 { return xs[i] })
 	if counts[0] <= 0 || counts[19] <= 0 || counts[0] >= slices.Max(counts) {
 		t.Fatalf("ends %.2f %.2f of %v", counts[0], counts[19], counts)
 	}
@@ -628,5 +633,177 @@ func TestTheEditorsHexKeepsTheCursorAndTheChanges(t *testing.T) {
 	a.cmdEditHex(terminal.Event{})
 	if e.hx != nil || e.st.Value() != "ab\ncz" || !e.changed() {
 		t.Fatalf("text %q, changed %v", e.st.Value(), e.changed())
+	}
+}
+
+// Names compare and match a typed start, case aside, as their lower cases do,
+// invalid bytes among them
+func TestNamesCompareAsTheirLowerCasesDo(t *testing.T) {
+	parts := []string{"a", "B", "z", "_", "1", "É", "é", "ß", "İ", "K", "k", "Σ", "ς", "�", "\xff", "\xc3"}
+	rnd := rand.New(rand.NewPCG(5, 6))
+	word := func() string {
+		var b strings.Builder
+		for range rnd.IntN(5) {
+			b.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		return b.String()
+	}
+	for range 20000 {
+		s, u := word(), word()
+		if got, want := compareNames(s, u), cmp.Or(cmp.Compare(strings.ToLower(s), strings.ToLower(u)), cmp.Compare(s, u)); got != want {
+			t.Fatalf("compareNames(%q, %q) = %d, want %d", s, u, got, want)
+		}
+		if got, want := hasPrefixFold(s, u), strings.HasPrefix(strings.ToLower(s), strings.ToLower(u)); got != want {
+			t.Fatalf("hasPrefixFold(%q, %q) = %v", s, u, got)
+		}
+	}
+}
+
+// A pane lays out only the rows its list shows, the cursor's among them, and a
+// directory being made in a row of its own under ..
+func TestAPaneLaysOutOnlyTheRowsItShows(t *testing.T) {
+	dir := t.TempDir()
+	var names []string
+	for k := range 100 {
+		names = append(names, fmt.Sprintf("f%03d", k))
+	}
+	files(t, dir, names...)
+	a := testApp(t, dir, t.TempDir())
+	p := a.panes[0]
+	p.move(60)
+	items, cursor, field := a.rows(0, 30, 10, ages{})
+	off := p.scroll.Offset
+	if len(items) != 10 || cursor != 60 || field != -1 || cursor < off || cursor >= off+10 {
+		t.Fatalf("%d rows from %d, cursor %d, field %d", len(items), off, cursor, field)
+	}
+	for k, it := range items {
+		if name := strings.Fields(rowText(it))[0]; name != p.entries[off+k].name {
+			t.Fatalf("row %d shows %s, not %s", off+k, name, p.entries[off+k].name)
+		}
+	}
+	a.cmdMkdir(terminal.Event{})
+	items, cursor, field = a.rows(0, 30, 10, ages{})
+	if off := p.scroll.Offset; cursor != 1 || field != 1 || p.scroll.Total != 102 || strings.Fields(rowText(items[cursor-off]))[0] != "++" {
+		t.Fatalf("mkdir: cursor %d, field %d of %d rows", cursor, field, p.scroll.Total)
+	}
+}
+
+// The selection's count and size are always its entries', a reload taking each
+// file's size again
+func TestTheSelectionSumsItsFilesAsItChanges(t *testing.T) {
+	dir := t.TempDir()
+	files(t, dir, "a", "bb", "ccc", "dddd", "sub/")
+	a := testApp(t, dir, t.TempDir())
+	p := a.panes[0]
+	rnd := rand.New(rand.NewPCG(3, 4))
+	for step := range 300 {
+		i, j := rnd.IntN(len(p.entries)), rnd.IntN(len(p.entries))
+		switch rnd.IntN(6) {
+		case 0:
+			p.toggle(i)
+		case 1:
+			p.span(i, j)
+		case 2:
+			a.cmdInvert(terminal.Event{})
+		case 3:
+			a.cmdEscape(terminal.Event{})
+		case 4: // a paint with Ctrl held
+			base := p.sel.clone()
+			p.sel.clear()
+			p.toggle(i)
+			p.sel.union(base)
+		case 5:
+			if e := p.entries[i]; !e.dir {
+				if err := os.WriteFile(filepath.Join(dir, e.name), make([]byte, rnd.IntN(5000)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.load(dir, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		n, size := 0, int64(0)
+		for _, e := range p.entries {
+			if p.sel.has(e.name) {
+				n++
+				if !e.dir {
+					size += e.size
+				}
+			}
+		}
+		if gn, gs := p.sel.count(); gn != n || gs != size {
+			t.Fatalf("step %d: %d selected of %d bytes, the entries say %d of %d", step, gn, gs, n, size)
+		}
+	}
+}
+
+// The graph counts each value in the bin its place between the least and the
+// most puts it in, as a count of each value one by one would
+func TestTheGraphCountsEachValueInItsBin(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 500 {
+		m, n := 1+rnd.IntN(300), 4+rnd.IntN(60)
+		xs := make([]float64, m)
+		for i := range xs {
+			xs[i] = math.Floor(rnd.Float64() * float64(1+rnd.IntN(60)))
+		}
+		slices.Sort(xs)
+		counts := make([]float64, n)
+		lo, hi := bins(counts, m, func(i int) float64 { return xs[i] })
+		want := make([]float64, n)
+		for _, x := range xs {
+			k := 0
+			if hi > lo {
+				k = min(int((x-lo)/(hi-lo)*float64(n)), n-1)
+			}
+			want[k]++
+		}
+		top := math.Log1p(slices.Max(want))
+		for k := range want {
+			want[k] = math.Log1p(want[k]) / top
+		}
+		if !slices.Equal(counts, want) {
+			t.Fatalf("%v in %d bins: %v, want %v", xs, n, counts, want)
+		}
+	}
+}
+
+// Free space warns as it runs low: red under a twentieth of its file system's
+// room, orange under a tenth, yellow under a fifth, and plain past that or
+// where the room is unknown
+func TestFreeSpaceWarnsAsItRunsLow(t *testing.T) {
+	for _, c := range []struct {
+		free, room uint64
+		want       color.RGB
+	}{{4, 100, th.red}, {5, 100, th.orange}, {9, 100, th.orange}, {10, 100, th.yellow}, {19, 100, th.yellow},
+		{20, 100, th.fg}, {1 << 40, 1 << 41, th.fg}, {500, 0, th.fg}, {0, 0, th.fg}} {
+		if got := freeFg(c.free, c.room); got != c.want {
+			t.Fatalf("%d free of %d: %v, want %v", c.free, c.room, got, c.want)
+		}
+	}
+}
+
+// A text line shows from the column scrolled to, its tabs to the next fourth
+// column, as far as the width and a cell more, so a cut shows
+func TestALineShowsFromItsLeftColumn(t *testing.T) {
+	v := &viewer{data: []byte("a\tbc\tdefgh\r\nnext")}
+	v.lineStarts()
+	for _, c := range []struct {
+		k, left, w int
+		want       string
+	}{{0, 0, 20, "a   bc  defgh"}, {0, 2, 5, "  bc  "}, {0, 5, 3, "c  d"}, {0, 12, 4, "h"}, {0, 13, 4, ""}, {1, 0, 2, "nex"}} {
+		if got := string(v.line(nil, c.k, c.left, c.w)); got != c.want {
+			t.Fatalf("line %d from %d, %d wide: %q, want %q", c.k, c.left, c.w, got, c.want)
+		}
+	}
+}
+
+// An offset takes the even number of hex digits the last offset needs, four at
+// least
+func TestAnOffsetTakesEvenHexDigits(t *testing.T) {
+	for n, want := range map[int]int{0: 4, 1: 4, 0x10000: 4, 0x10001: 6, 1 << 24: 6, 1<<24 + 1: 8} {
+		if got := offsetDigits(n); got != want {
+			t.Fatalf("%d bytes: %d digits, want %d", n, got, want)
+		}
 	}
 }

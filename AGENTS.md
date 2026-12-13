@@ -31,9 +31,12 @@ desktop window. [doc/design.md](doc/design.md) says how it works and why, and
 - Per-kind tables: the bindings of each mode (`browseKeys`, `viewKeys`,
   `editKeys`, `globalKeys`: a row a command, its keys, F-key, label and help),
   which the dispatch, the F-key bar and the help all read; `sorts` (a row an
-  order), `marks` (a row a mark of the preview), `ops` (a row an operation's
-  words), `hexLayouts` (a row a way a hex row fits, widest first) and `unitFg`
-  (a size unit's color).
+  order), `marks` (a row a mark of the preview), `changeMarks` (a row a
+  transfer's change, its mark), `ops` (a row an operation's words and the mark
+  it gives its entries), `hexLayouts` (a row a way a hex row fits, widest
+  first), `rowLayouts` (a row the columns a list row's width fits, widest
+  first), `units` (a row a size unit, its letter and color) and `lowFree` (a
+  row a share of free space and its warning color).
 
 ## Platforms
 

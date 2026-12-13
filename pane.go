@@ -3,12 +3,15 @@ package fm
 import (
 	"cmp"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lixenwraith/terminal"
 	"github.com/lixenwraith/terminal/tui"
@@ -48,26 +51,126 @@ var sorts = [sortKeys]struct {
 	byTime: {"time", func(a, b entry) int { return cmp.Or(b.mtime.Compare(a.mtime), compareNames(a.name, b.name)) }},
 }
 
+// compareNames orders names as their lower cases do, a rune at a time, and
+// names alike but for case by their bytes
 func compareNames(a, b string) int {
-	return cmp.Or(cmp.Compare(strings.ToLower(a), strings.ToLower(b)), cmp.Compare(a, b))
+	s, t := a, b
+	for s != "" && t != "" {
+		r, n := rune(s[0]), 1
+		if r >= utf8.RuneSelf {
+			r, n = utf8.DecodeRuneInString(s)
+		}
+		q, m := rune(t[0]), 1
+		if q >= utf8.RuneSelf {
+			q, m = utf8.DecodeRuneInString(t)
+		}
+		if r != q {
+			if c := cmp.Compare(lower(r), lower(q)); c != 0 {
+				return c
+			}
+		}
+		s, t = s[n:], t[m:]
+	}
+	return cmp.Or(cmp.Compare(len(s), len(t)), cmp.Compare(a, b))
+}
+
+// lower is unicode.ToLower, ASCII inline
+func lower(r rune) rune {
+	if r < utf8.RuneSelf {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}
+	return unicode.ToLower(r)
+}
+
+// hasPrefixFold reports whether s starts with prefix, case aside, as their
+// lower cases would
+func hasPrefixFold(s, prefix string) bool {
+	for _, p := range prefix {
+		r, n := utf8.DecodeRuneInString(s)
+		if n == 0 || lower(r) != lower(p) {
+			return false
+		}
+		s = s[n:]
+	}
+	return true
+}
+
+// selection is the entries a pane has selected, kept by name so a reload keeps
+// them, with their files' sizes summed as it changes
+type selection struct {
+	sizes map[string]int64 // each name's file size, 0 for a directory
+	bytes int64
+}
+
+func (s *selection) has(name string) bool {
+	_, ok := s.sizes[name]
+	return ok
+}
+
+// count is how many are selected, and their files' bytes
+func (s *selection) count() (int, int64) { return len(s.sizes), s.bytes }
+
+func (s *selection) add(e entry) {
+	if e.dir {
+		s.put(e.name, 0)
+	} else {
+		s.put(e.name, e.size)
+	}
+}
+
+// put selects name, its size n in place of any it had
+func (s *selection) put(name string, n int64) {
+	if s.sizes == nil {
+		s.sizes = map[string]int64{}
+	}
+	s.bytes += n - s.sizes[name]
+	s.sizes[name] = n
+}
+
+func (s *selection) drop(name string) {
+	s.bytes -= s.sizes[name]
+	delete(s.sizes, name)
+}
+
+func (s *selection) clear() {
+	clear(s.sizes)
+	s.bytes = 0
+}
+
+func (s *selection) clone() selection {
+	return selection{sizes: maps.Clone(s.sizes), bytes: s.bytes}
+}
+
+// union adds what o selects
+func (s *selection) union(o selection) {
+	for name, n := range o.sizes {
+		s.put(name, n)
+	}
 }
 
 // pane is one side: a directory's entries in order, the cursor and the scroll
-// over them, and the selection, kept by name so a reload keeps it
+// over them, and the selection
 type pane struct {
 	dir     string
 	entries []entry
 	scroll  tui.ScrollState // Selection is the cursor
-	sel     map[string]bool
+	sel     selection
 	anchor  string // where a range starts: the entry a click or a key last selected
 	sort    sortKey
 	hidden  bool      // dot files shown
 	stamp   time.Time // the directory's mtime as last read
 	free    uint64    // bytes its file system has free for the user
+	room    uint64    // those and the bytes used, as df's Use% counts them; 0 where unknown
 	came    []string  // the directories gone up from, the next one down last
 	dirs    int       // the directories listed, counted as read
 	files   int       // the files listed,
 	bytes   int64     // and their sizes summed
+
+	sizes []int64     // the files' sizes, the least first, and
+	dates []time.Time // the entries' dates, the newest first, for the foot's graphs
 }
 
 // load reads dir into the pane with the cursor on keep where dir holds it; the
@@ -90,32 +193,41 @@ func (p *pane) load(dir, keep string) error {
 		es = slices.Insert(es, 0, entry{name: up, dir: true})
 	}
 	if dir != p.dir {
-		clear(p.sel)
+		p.sel.clear()
 		p.anchor, p.scroll.Selection, p.scroll.Offset = "", 0, 0
 	}
 	p.dir, p.entries, p.stamp = dir, es, stamp
 	p.dirs, p.files, p.bytes = 0, 0, 0
+	p.sizes, p.dates = make([]int64, 0, len(es)), make([]time.Time, 0, len(es))
 	for _, e := range es {
 		switch {
 		case e.name == up:
+			continue
 		case e.dir:
 			p.dirs++
 		default:
 			p.files++
 			p.bytes += e.size
+			p.sizes = append(p.sizes, e.size)
+		}
+		if !e.mtime.IsZero() {
+			p.dates = append(p.dates, e.mtime)
 		}
 	}
+	slices.Sort(p.sizes)
+	slices.SortFunc(p.dates, func(a, b time.Time) int { return b.Compare(a) })
 	var st syscall.Statfs_t
 	if syscall.Statfs(dir, &st) == nil {
-		p.free = uint64(st.Bavail) * uint64(st.Bsize)
+		avail := uint64(max(int64(st.Bavail), 0)) // UFS's goes below 0 once root's reserve is in use
+		p.free, p.room = avail*uint64(st.Bsize), (avail+st.Blocks-st.Bfree)*uint64(st.Bsize)
 	}
-	held := make(map[string]bool, len(es))
-	for _, e := range es {
-		held[e.name] = true
-	}
-	for name := range p.sel {
-		if !held[name] {
-			delete(p.sel, name)
+	if n, _ := p.sel.count(); n > 0 { // what dir still holds, at its size now
+		was := p.sel
+		p.sel = selection{}
+		for _, e := range es {
+			if was.has(e.name) {
+				p.sel.add(e)
+			}
 		}
 	}
 	p.scroll.SetTotal(len(es))
@@ -201,7 +313,7 @@ func (p *pane) selectable(i int) bool {
 func (p *pane) marked() []entry {
 	var es []entry
 	for _, e := range p.entries {
-		if p.sel[e.name] {
+		if p.sel.has(e.name) {
 			es = append(es, e)
 		}
 	}
@@ -215,11 +327,12 @@ func (p *pane) toggle(i int) {
 	if !p.selectable(i) {
 		return
 	}
-	name := p.entries[i].name
-	if p.sel[name] {
-		delete(p.sel, name)
+	e := p.entries[i]
+	if p.sel.has(e.name) {
+		p.sel.drop(e.name)
 	} else {
-		p.sel[name], p.anchor = true, name
+		p.sel.add(e)
+		p.anchor = e.name
 	}
 }
 
@@ -230,7 +343,7 @@ func (p *pane) span(i, j int) {
 	}
 	for k := max(i, 0); k <= j && k < len(p.entries); k++ {
 		if p.selectable(k) {
-			p.sel[p.entries[k].name] = true
+			p.sel.add(p.entries[k])
 		}
 	}
 }
@@ -251,7 +364,7 @@ func (p *pane) anchorRow(row int) int {
 // the first, or with a step the next past the cursor that way, round the end;
 // it reports whether one does
 func (p *pane) seek(prefix string, step int) bool {
-	prefix, n, from := strings.ToLower(prefix), len(p.entries), 0
+	n, from := len(p.entries), 0
 	if step != 0 {
 		from = p.cursor() + step
 	} else {
@@ -259,28 +372,12 @@ func (p *pane) seek(prefix string, step int) bool {
 	}
 	for i := range n {
 		k := ((from+i*step)%n + n) % n
-		if e := p.entries[k]; e.name != up && strings.HasPrefix(strings.ToLower(e.name), prefix) {
+		if e := p.entries[k]; e.name != up && hasPrefixFold(e.name, prefix) {
 			p.move(k)
 			return true
 		}
 	}
 	return false
-}
-
-// selected counts the selection and sums its files' sizes
-func (p *pane) selected() (n int, size int64) {
-	if len(p.sel) == 0 {
-		return 0, 0
-	}
-	for _, e := range p.entries {
-		if p.sel[e.name] {
-			n++
-			if !e.dir {
-				size += e.size
-			}
-		}
-	}
-	return n, size
 }
 
 // chdir loads dir into p with the cursor on keep, and says why where it cannot
@@ -368,9 +465,10 @@ func (a *app) cmdInvert(terminal.Event) {
 	p := a.panes[a.active]
 	for i, e := range p.entries {
 		if p.selectable(i) {
-			p.sel[e.name] = !p.sel[e.name]
-			if !p.sel[e.name] {
-				delete(p.sel, e.name)
+			if p.sel.has(e.name) {
+				p.sel.drop(e.name)
+			} else {
+				p.sel.add(e)
 			}
 		}
 	}
@@ -381,7 +479,7 @@ func (a *app) cmdEscape(terminal.Event) {
 	if a.job != nil {
 		a.job.cancel()
 	} else {
-		clear(a.panes[a.active].sel)
+		a.panes[a.active].sel.clear()
 	}
 }
 
@@ -513,11 +611,11 @@ func (a *app) cmdDiff(terminal.Event) {
 		for _, e := range a.panes[1-i].entries {
 			theirs[e.name] = e
 		}
-		clear(p.sel)
+		p.sel.clear()
 		for k, e := range p.entries {
 			o, ok := theirs[e.name]
 			if p.selectable(k) && (!ok || !e.dir && !o.dir && (e.mtime.After(o.mtime) || e.mtime.Equal(o.mtime) && e.size != o.size)) {
-				p.sel[e.name] = true
+				p.sel.add(e)
 				n[i]++
 			}
 		}
