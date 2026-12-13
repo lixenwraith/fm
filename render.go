@@ -534,7 +534,7 @@ func (a *app) drawAges(r tui.Region, p *pane, g ages) {
 	}
 	counts, lo, hi := bins(xs, n)
 	age := func(l float64) string { return shortAge(time.Duration(math.Exp(l) * float64(time.Second))) }
-	r.Text(x, 0, tui.PadLeft(age(lo), 4), g.at(0), th.bg, terminal.AttrNone)
+	r.TextFit(x, 0, 4, age(lo), tui.AlignRight, tui.Style{Fg: g.at(0), Bg: th.bg})
 	x = graph(r, x+5, counts, g.at)
 	r.Text(x+1, 0, age(hi), g.at(1), th.bg, terminal.AttrNone)
 }
@@ -608,7 +608,7 @@ func (a *app) drawStatus(r tui.Region) {
 			}
 		}
 	}
-	r.Text(0, 0, tui.Truncate(text, r.W), fg, th.status, terminal.AttrBold)
+	r.TextFit(0, 0, r.W, text, tui.AlignLeft, tui.Style{Fg: fg, Bg: th.status, Attr: terminal.AttrBold})
 }
 
 // drawFind draws the find box, blinking from its lapse until it goes
@@ -762,7 +762,7 @@ func (a *app) drawJob(r tui.Region) {
 	}
 	text += "  " + filepath.Base(current)
 	gw := min(24, r.W/4)
-	r.Text(0, 0, tui.Truncate(text, r.W-gw-15), th.fg, th.status, terminal.AttrNone)
+	r.TextFit(0, 0, r.W-gw-15, text, tui.AlignLeft, tui.Style{Fg: th.fg, Bg: th.status})
 	r.Gauge(r.W-gw-14, 0, gw, pct, 100, th.accent, th.status)
 	r.TextRight(0, "Esc cancels ", th.dim, th.status, terminal.AttrNone)
 }
@@ -782,7 +782,7 @@ func (a *app) drawKeys(r tui.Region) {
 		if labels[n] != "" {
 			label := r.Sub(x0+1, 0, x1-x0-1, 1)
 			label.Fill(th.keyBg)
-			label.Text(1, 0, tui.Truncate(labels[n], label.W-1), th.keyFg, th.keyBg, terminal.AttrNone)
+			label.TextFit(1, 0, label.W-1, labels[n], tui.AlignLeft, tui.Style{Fg: th.keyFg, Bg: th.keyBg})
 		}
 	}
 }

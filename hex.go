@@ -256,7 +256,7 @@ func (h *hexView) draw(r tui.Region, hl func(off int) (color.RGB, bool)) {
 	digits := offsetDigits(len(h.data))
 	lay, ok := fitHex(r.W, digits)
 	if !ok {
-		r.Text(0, 0, tui.Truncate("narrow", r.W), th.dim, th.bg, terminal.AttrNone)
+		r.TextFit(0, 0, r.W, "narrow", tui.AlignLeft, tui.Style{Fg: th.dim, Bg: th.bg})
 		return
 	}
 	h.lay = lay

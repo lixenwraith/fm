@@ -664,7 +664,7 @@ func (a *app) drawViewer(r tui.Region) {
 	v.rows = inner.H
 	switch {
 	case v.isDir:
-		inner.Text(1, 0, tui.Truncate(name+"/ is a directory", inner.W-2), th.dir, th.bg, terminal.AttrNone)
+		inner.TextFit(1, 0, inner.W-2, name+"/ is a directory", tui.AlignLeft, tui.Style{Fg: th.dir, Bg: th.bg})
 	case v.err != nil && (v.info == nil || !v.hex && !v.showInfo):
 		for y, l := range tui.WrapText(v.err.Error(), inner.W-2) {
 			inner.Text(1, y, l, th.red, th.bg, terminal.AttrNone)
@@ -719,7 +719,7 @@ func (v *viewer) drawText(r tui.Region) {
 			bg = marks[markIncoming].bg
 			r.Sub(0, y, r.W, 1).Fill(bg)
 		}
-		r.Text(0, y, tui.PadLeft(strconv.Itoa(k+1), gut-1), th.dim, bg, terminal.AttrNone)
+		r.Number(0, y, gut-1, k+1, tui.Style{Fg: th.dim, Bg: bg})
 		s := v.line(k)
 		for range v.left {
 			_, n := utf8.DecodeRuneInString(s)
@@ -728,7 +728,7 @@ func (v *viewer) drawText(r tui.Region) {
 			}
 			s = s[n:]
 		}
-		r.Text(gut, y, tui.Truncate(s, r.W-gut), th.fg, bg, terminal.AttrNone)
+		r.TextFit(gut, y, r.W-gut, s, tui.AlignLeft, tui.Style{Fg: th.fg, Bg: bg})
 	}
 }
 
