@@ -539,6 +539,28 @@ func TestTheKeyBarSpacesEachLabelFromItsDigit(t *testing.T) {
 	}
 }
 
+// While the screen is without focus no pane is drawn as having the keys: the
+// active one's border and cursor row rest as the other's do, until focus
+// returns
+func TestNoPaneShowsTheKeysWhileFocusIsAway(t *testing.T) {
+	left := t.TempDir()
+	files(t, left, "a")
+	a := testApp(t, left, t.TempDir())
+	for _, c := range []struct {
+		focused        bool
+		border, cursor color.RGB
+	}{{false, th.border, th.cursorIdle}, {true, th.active, th.cursor}} {
+		a.handle(terminal.Event{Type: terminal.EventFocus, Focused: c.focused})
+		a.draw()
+		box, l, p := a.geom.box[0], a.geom.list[0], a.panes[0]
+		border := a.cells[box.Y*a.w+box.X].Fg
+		cursor := a.cells[(l.Y+p.cursor()-p.scroll.Offset)*a.w+l.X].Bg
+		if border != c.border || cursor != c.cursor || a.active != 0 {
+			t.Fatalf("focus %v: border %v, cursor row %v, active pane %d", c.focused, border, cursor, a.active)
+		}
+	}
+}
+
 // A hex row fits the width it is given, from the widest layout down, and a
 // wider body never holds fewer bytes a row
 func TestAHexRowFitsItsWidth(t *testing.T) {

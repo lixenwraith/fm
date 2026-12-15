@@ -242,15 +242,13 @@ func (a *app) drawEditor(r tui.Region) {
 	if e.changed() {
 		title += " +"
 	}
-	inner := r.Pane(tui.PaneOpts{Title: title, Border: tui.LineRounded, BorderFg: th.orange, TitleFg: th.orange, Bg: th.bg})
+	inner := r.Pane(tui.PaneOpts{Title: title, Border: tui.LineRounded, Focused: true, Theme: looks.edit})
 	a.geom.box[e.pane] = r
 	if e.hx != nil {
 		e.hx.draw(inner, func(int) (color.RGB, bool) { return color.RGB{}, false })
 		return
 	}
-	inner.Editor(e.st, tui.EditorOpts{LineNumbers: true, Border: tui.LineNone, Focused: true, Style: tui.EditorStyle{
-		TextFg: th.fg, TextBg: th.bg, CursorFg: th.bg, CursorBg: th.fg, LineNumFg: th.dim, LineNumBg: th.bg,
-		CurrentLineBg: th.cursorIdle, BorderFg: th.border}})
+	inner.Editor(e.st, tui.EditorOpts{LineNumbers: true, Border: tui.LineNone, Focused: true, Theme: looks.edit})
 	gut := len(strconv.Itoa(len(e.st.Lines))) + 1
 	a.geom.text = inner.Sub(gut, 0, inner.W-gut, inner.H)
 }

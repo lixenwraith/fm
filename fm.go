@@ -32,6 +32,7 @@ type app struct {
 	cells  []terminal.Cell
 	panes  [2]*pane
 	active int
+	away   bool // the screen is without focus, and no pane shows as having the keys
 	quit   bool
 
 	g     gesture
@@ -72,6 +73,7 @@ func Run(term terminal.Terminal, left, right string) (string, error) {
 	defer term.Fini()
 	_ = term.SetMouseMode(terminal.MouseModeClick | terminal.MouseModeDrag)
 	_ = term.SetPasteMode(true)
+	_ = term.SetFocusMode(true) // without focus, no pane shows as having the keys
 	// Releases, where the terminal's key protocol has them, bring a lone Ctrl
 	// into a drag
 	_ = term.SetKeyReport(terminal.KeyReportReleases, terminal.KeySourceProtocol)
@@ -136,6 +138,8 @@ func (a *app) handle(ev terminal.Event) {
 		a.mouse(ev)
 	case terminal.EventPaste:
 		a.paste(ev.Text)
+	case terminal.EventFocus:
+		a.away = !ev.Focused
 	case terminal.EventKey:
 		if ev.Key == terminal.KeyNone {
 			a.onTick()
@@ -172,7 +176,7 @@ func (a *app) onTick() {
 
 func (a *app) say(sev tui.ToastSeverity, msg string) {
 	o := tui.DefaultToastOpts(msg, sev)
-	o.Position, o.Style = tui.ToastBottomRight, tui.ToastStyleRounded
+	o.Position, o.Style, o.Theme = tui.ToastBottomRight, tui.ToastStyleRounded, looks.base
 	a.toast.Show(o, toastTicks)
 }
 

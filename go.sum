@@ -4,10 +4,10 @@ github.com/lixenwraith/ascimage v0.1.5 h1:OpGtamo88WcYaVCFsaM8acct7iGqN3uhmM7fXq
 github.com/lixenwraith/ascimage v0.1.5/go.mod h1:qqw3Bam476VB0cCgF1k6M+qhHrLfBNlDbP5kMaSFooc=
 github.com/lixenwraith/color v0.1.9 h1:NqL09rn2jg3bIF3L6nxi84+sW90iW79i81Up3TfphFk=
 github.com/lixenwraith/color v0.1.9/go.mod h1:L/I3Vxp6pqslAIzWyZGgKCm2lyStHCA4vKaUoMUm7bU=
-github.com/lixenwraith/terminal v0.12.0 h1:dr5LS6BHV2yB4bOM81PmXcYSVphBiANdA7RaFabSSZQ=
-github.com/lixenwraith/terminal v0.12.0/go.mod h1:gILVOwlrpnjQ8PT2xCXAUsrpM+9iskQzHTzRz+N2AA4=
-github.com/lixenwraith/terminal/window v0.12.0 h1:5wfXkHuNSGdJ39tdUUst8N8qt3RAVsdxgLyIxNnBIQQ=
-github.com/lixenwraith/terminal/window v0.12.0/go.mod h1:sheJ0SIRDYaAEQTVT0TPpsJV45CWt0Q7SQQbEJAsUhk=
+github.com/lixenwraith/terminal v0.13.0 h1:gpinji4s9S8akXOtHrXP4FZWTYd7np7Fw7zCKFsq+pU=
+github.com/lixenwraith/terminal v0.13.0/go.mod h1:gILVOwlrpnjQ8PT2xCXAUsrpM+9iskQzHTzRz+N2AA4=
+github.com/lixenwraith/terminal/window v0.13.0 h1:Ej1mev5pXIljEoErH+SmmSu/DIbKJ5Puvr0DX4j4I/c=
+github.com/lixenwraith/terminal/window v0.13.0/go.mod h1:Kc1/NyVYQy8WW2quPKE6PtajL8ua1/YEmKwfBrFDnok=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/term v0.49.0 h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=

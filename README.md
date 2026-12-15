@@ -59,7 +59,9 @@ Alt and a digit for a terminal or a desktop that keeps the F-keys:
 
 A row's date is when the entry was last modified, as `YY MM DD HH:MM`, brighter
 the newer; a size's unit is yellow for K, orange for M and red past. Each
-pane's foot graphs how its files' sizes and its dates spread.
+pane's foot graphs how its files' sizes and its dates spread. The pane with the
+keys has the bright border, and neither has while fm's terminal or window is
+without focus.
 
 How it works, and what each gesture does exactly, is in
 [doc/design.md](doc/design.md); what is owed, in [doc/todo.md](doc/todo.md).
