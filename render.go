@@ -51,6 +51,70 @@ var th = struct {
 	ageIdle: [2]color.RGB{{R: 130, G: 182, B: 255}, {R: 58, G: 76, B: 122}},
 }
 
+// looks are th as the themes the widgets draw in, each made once
+var looks = func() (l struct {
+	base  tui.Theme    // the status row's bars and fields, and the toasts
+	pane  [4]tui.Theme // a pane's and the viewer's, as paneLook picks them
+	help  tui.Theme
+	edit  tui.Theme    // the editor's pane and its text
+	field [2]tui.Theme // a row's field: a directory being made, and a rename
+	gauge tui.Theme    // a gauge on the status row, all of it the accent
+	share tui.Theme    // a share's bar in the viewer's info
+}) {
+	ink := func(fg color.RGB, attr terminal.Attr) tui.Style { return tui.Style{Fg: fg, Attr: attr} }
+	bold, dim := terminal.AttrBold, terminal.AttrDim
+	l.base = tui.Theme{
+		Text: tui.Style{Fg: th.fg, Bg: th.bg}, Muted: ink(th.dim, dim), Accent: ink(th.accent, bold),
+		Error: ink(th.red, bold), Success: ink(th.green, bold), Warning: ink(th.yellow, bold),
+		Border: ink(th.border, 0), Track: ink(th.border, dim),
+		Selected: tui.Style{Bg: th.cursor}, Idle: tui.Style{Bg: th.cursorIdle},
+		Input: tui.Style{Fg: th.fg, Bg: th.status}, Cursor: tui.Style{Fg: th.status, Bg: th.fg},
+		Raised: tui.Style{Bg: th.panel}, Bar: tui.Style{Bg: th.status},
+	}
+	for k := range l.pane {
+		t := l.base
+		t.Bar = tui.Style{Bg: th.bg} // its foot stands on its own background
+		t.Accent = ink(th.titleIdle, bold)
+		if k&1 != 0 {
+			t.Border, t.Accent = ink(th.active, 0), ink(th.title, bold)
+		}
+		if k&2 != 0 {
+			t.Border = ink(th.yellow, 0)
+		}
+		l.pane[k] = t
+	}
+	l.help = l.base
+	l.help.Border, l.help.Accent, l.help.Muted = ink(th.active, 0), ink(th.title, bold), ink(th.dim, 0)
+	// The editor's border is its Focus, which leaves Border to its gutter's rule
+	l.edit = l.base
+	l.edit.Focus, l.edit.Accent = ink(th.orange, 0), ink(th.orange, bold)
+	l.edit.Border, l.edit.Muted = ink(th.dim, dim), ink(th.dim, 0)
+	l.edit.Input, l.edit.Cursor = tui.Style{Bg: th.cursorIdle}, tui.Style{Fg: th.bg, Bg: th.fg}
+	for k, m := range [...]mark{markNew, markRename} {
+		l.field[k] = l.base
+		l.field[k].Input = tui.Style{Fg: marks[m].fg, Bg: marks[m].bg}
+		l.field[k].Cursor = tui.Style{Fg: marks[m].bg, Bg: marks[m].fg}
+	}
+	accent := ink(th.accent, 0)
+	l.gauge = tui.Theme{Text: accent, Muted: accent, Accent: accent, Track: accent}
+	accent.Bg = th.border
+	l.share = tui.Theme{Accent: accent, Track: accent}
+	return l
+}()
+
+// paneLook is the theme of a pane or of the viewer: with the keys or without,
+// and as a transfer's target, whose border warns
+func paneLook(keys, target bool) *tui.Theme {
+	k := 0
+	if keys {
+		k = 1
+	}
+	if target {
+		k |= 2
+	}
+	return &looks.pane[k]
+}
+
 // units are the units a size is shown in past its bytes, each 1024 of the
 // one before, and their colors, warmer as sizes grow
 var units = [...]struct {
@@ -127,10 +191,13 @@ func (pl *plan) arrows() string {
 	return ">> "
 }
 
-// focus is the pane the keys go to: the editor's, the viewer's while it has
-// them, else the active one
+// focus is the pane drawn as having the keys: the editor's, the viewer's
+// while it has them, else the active one, and none, -1, while the screen is
+// without focus
 func (a *app) focus() int {
 	switch {
+	case a.away:
+		return -1
 	case a.edit != nil:
 		return a.edit.pane
 	case a.view != nil && a.view.focused:
@@ -150,8 +217,8 @@ func (a *app) draw() {
 		root.TextCenter(h/2, "fm needs 40x8", th.fg, th.bg, terminal.AttrBold)
 		return
 	}
-	body, rest := tui.SplitVFixed(root, h-2)
-	status, keys := tui.SplitVFixed(rest, 1)
+	keys, rest := tui.Dock(root, tui.SideBottom, 1)
+	status, body := tui.Dock(rest, tui.SideBottom, 1)
 	for i, r := range tui.SplitH(body, 0.5, 0.5) {
 		switch {
 		case a.edit != nil && a.edit.pane == i:
@@ -178,17 +245,12 @@ func (a *app) draw() {
 
 func (a *app) drawPane(r tui.Region, i int) {
 	p := a.panes[i]
-	border, title := th.border, th.titleIdle
-	if i == a.focus() {
-		border, title = th.active, th.title
-	}
+	keys := i == a.focus()
 	pl := a.preview
 	target := pl != nil && pl.op != opDelete && pl.to == i
-	if target {
-		border = th.yellow
-	}
+	look := paneLook(keys, target)
 	shown := tui.TruncateLeft(p.dir, max(1, r.W-16))
-	inner := r.Pane(tui.PaneOpts{Title: shown, Border: tui.LineRounded, BorderFg: border, TitleFg: title, Bg: th.bg})
+	inner := r.Pane(tui.PaneOpts{Title: shown, Border: tui.LineRounded, Theme: *look})
 	a.geom.box[i], a.geom.title[i], a.geom.path[i] = r, r.Sub(3, 0, tui.RuneLen(shown), 1), shown
 	if inner.W < 8 || inner.H < 2 {
 		return
@@ -197,7 +259,7 @@ func (a *app) drawPane(r tui.Region, i int) {
 	if p.hidden {
 		tag = " ." + tag[1:]
 	}
-	r.Text(r.W-2-tui.RuneLen(tag), 0, tag, title, th.bg, terminal.AttrNone)
+	r.Text(r.W-2-tui.RuneLen(tag), 0, tag, look.Accent.Fg, th.bg, terminal.AttrNone)
 	foot := 1
 	if inner.H >= 8 {
 		foot = 2 // a row for the graphs
@@ -205,7 +267,7 @@ func (a *app) drawPane(r tui.Region, i int) {
 	list := inner.Sub(0, 0, inner.W-1, inner.H-foot)
 	bar := inner.Sub(inner.W-1, 0, 1, inner.H-foot)
 	a.geom.list[i], a.geom.bar[i] = list, bar
-	g := agesOf(p.dates, time.Now(), i == a.focus())
+	g := agesOf(p.dates, time.Now(), keys)
 	w := list.W - 2 // the icon's cell before, a cell of gutter after
 	var items []tui.ListItem
 	var off, total, cursor, field int
@@ -216,21 +278,15 @@ func (a *app) drawPane(r tui.Region, i int) {
 		items, cursor, field = a.rows(i, w, list.H, g)
 		off, total = p.scroll.Offset, p.scroll.Total
 	}
-	cursorBg := th.cursorIdle
-	if i == a.focus() {
-		cursorBg = th.cursor
-	}
-	list.List(items, cursor-off, 0, tui.ListOpts{CursorBg: cursorBg, DefaultBg: th.bg, IconWidth: 1})
-	bar.ScrollBarStyled(0, off, list.H, total, tui.ScrollBarOpts{ThumbFg: border, TrackFg: th.border, HideIdle: true})
+	list.List(items, cursor-off, 0, tui.ListOpts{IconWidth: 1, Idle: !keys, Theme: *look})
+	bar.ScrollBar(0, off, list.H, total, tui.ScrollBarOpts{HideIdle: true, Theme: *look})
 	if y := field - off; field >= 0 && y < list.H {
-		st := tui.DefaultTextFieldStyle()
-		mk := marks[markNew]
+		k := 0
 		if a.field.name != "" {
-			mk = marks[markRename]
+			k = 1
 		}
-		st.TextFg, st.TextBg, st.CursorFg, st.CursorBg = mk.fg, mk.bg, mk.bg, mk.fg
 		list.Sub(4, y, list.W-5, 1).TextField(a.field.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true,
-			Style: st, Placeholder: "name"})
+			Placeholder: "name", Theme: looks.field[k]})
 	}
 	a.drawFoot(inner.Sub(0, inner.H-foot, inner.W, foot), i, g)
 }
@@ -395,10 +451,10 @@ func row(e entry, m mark, selected bool, pl *plan, w int, g ages) tui.ListItem {
 	}
 	it := tui.ListItem{Spans: spans}
 	if selected {
-		it.Icon, it.IconFg, it.Bg = '*', th.selFg, th.selBg
+		it.Icon, it.IconStyle.Fg, it.RowStyle.Bg = '*', th.selFg, th.selBg
 	}
 	if m != markNone {
-		it.Bg, it.IconFg = marks[m].bg, marks[m].fg
+		it.RowStyle.Bg, it.IconStyle.Fg = marks[m].bg, marks[m].fg
 		for k := range spans {
 			spans[k].Style = tui.Style{Fg: marks[m].fg, Attr: terminal.AttrBold}
 		}
@@ -446,7 +502,7 @@ func suffix(e entry) string {
 // sizes and its ages spread, in g's colors.
 func (a *app) drawFoot(r tui.Region, i int, g ages) {
 	p := a.panes[i]
-	opts := tui.BarOpts{Bg: th.bg, Align: tui.BarAlignLeft, Separator: "  ", Padding: 1}
+	opts := tui.BarOpts{Align: tui.BarAlignLeft, Separator: "  ", Padding: 1, Theme: *paneLook(false, false)}
 	dim, val := tui.Style{Fg: th.dim}, tui.Style{Fg: th.fg, Attr: terminal.AttrBold}
 	free := tui.BarSection{Label: "free ", LabelStyle: dim, Value: human(int64(p.free)),
 		ValueStyle: tui.Style{Fg: freeFg(p.free, p.room)}, Priority: 0}
@@ -645,10 +701,8 @@ func (a *app) drawFind(r tui.Region) {
 		return
 	}
 	r.Text(0, 0, " find: ", th.accent, th.status, terminal.AttrBold)
-	st := tui.DefaultTextFieldStyle()
-	st.TextFg, st.TextBg, st.CursorFg, st.CursorBg = th.fg, th.status, th.status, th.fg
 	fw := max(1, min(40, r.W-20))
-	r.Sub(7, 0, fw, 1).TextField(f.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true, Style: st})
+	r.Sub(7, 0, fw, 1).TextField(f.tf, tui.TextFieldOpts{Border: tui.LineNone, Focused: true, Theme: looks.base})
 	if e, ok := a.panes[a.active].at(); !ok || !hasPrefixFold(e.name, f.tf.Value()) {
 		r.Text(8+fw, 0, "no match", th.red, th.status, terminal.AttrNone)
 	}
@@ -681,7 +735,7 @@ func (a *app) drawEntry(r tui.Region, p *pane, e entry) {
 	g := agesOf(p.dates, time.Now(), true)
 	secs = append(secs, tui.BarSection{Value: e.mtime.Format(stampLong), ValueStyle: tui.Style{Fg: g.of(e.mtime)}, Priority: 1},
 		tui.BarSection{Spans: name, Priority: 3})
-	r.StatusBar(0, secs, tui.BarOpts{Bg: th.status, Align: tui.BarAlignLeft, Separator: "  "})
+	r.StatusBar(0, secs, tui.BarOpts{Align: tui.BarAlignLeft, Separator: "  ", Theme: looks.base})
 }
 
 // lsMode is a mode as ls -l writes it
@@ -790,7 +844,7 @@ func (a *app) drawJob(r tui.Region) {
 	text += "  " + filepath.Base(current)
 	gw := min(24, r.W/4)
 	r.TextFit(0, 0, r.W-gw-15, text, tui.AlignLeft, tui.Style{Fg: th.fg, Bg: th.status})
-	r.Gauge(r.W-gw-14, 0, gw, pct, 100, th.accent, th.status)
+	r.Gauge(r.W-gw-14, 0, gw, pct, 100, looks.gauge)
 	r.TextRight(0, "Esc cancels ", th.dim, th.status, terminal.AttrNone)
 }
 
@@ -840,8 +894,7 @@ func (a *app) drawHelp(root tui.Region) {
 		lines = append(lines, line{})
 	}
 	box := tui.Center(root, min(88, root.W-4), min(len(lines)+2, root.H-2))
-	inner := box.Modal(tui.ModalOpts{Title: "fm keys", Hint: "any key closes", Border: tui.LineRounded,
-		BorderFg: th.active, TitleFg: th.title, HintFg: th.dim, Bg: th.panel})
+	inner := box.Modal(tui.ModalOpts{Title: "fm keys", Hint: "any key closes", Border: tui.LineRounded, Theme: looks.help})
 	ks, vs := tui.Style{Fg: th.accent, Attr: terminal.AttrBold}, tui.Style{Fg: th.fg}
 	inner.Window(len(lines), a.help, tui.Style{Bg: th.panel}, func(full tui.Region) {
 		for y, l := range lines {

@@ -17,6 +17,8 @@ decides.
   let go while a button is held as a drag where the pointer is. fm asks for key
   releases, which brings a lone Ctrl through a terminal's key protocol; it acts
   on a key as it goes down.
+- fm asks for focus reports: while its screen is without focus no pane is drawn
+  as having the keys, which still go where they went.
 - Differences a host forces:
   - Many terminals keep Shift+click for their own text selection, and tmux gets
     none from the terminal it runs in (Ghostty sends it with
@@ -48,13 +50,14 @@ decides.
 - A pane lists `..` first, but at the root, then the directories, then the rest,
   each in the order of `sorts` (F9: name, size largest first, time newest first).
 - The cursor and the scroll are a `tui.ScrollState`, the rows a `tui.List` whose
-  items carry a selection or a mark in their `Bg`, the scrollbar `tui.ScrollBar`
-  driven by `tui.ScrollDrag`. A frame lays out only the rows the list shows,
-  and nothing else it draws walks the entries, so it costs the same for ten
-  entries or a million: 160 by 50 cells, both panes on 100 000 files, a seventh
-  of them selected, draw in 0.18 ms with 374 allocations, where laying out
-  every row took 320 ms and 2.1 million. Reading that directory takes 430 ms,
-  down from 710 ms with names lowered to compare, the rest the kernel's lstat.
+  items carry a selection or a mark in their `RowStyle`, the scrollbar
+  `tui.ScrollBar` driven by `tui.ScrollDrag`. A frame lays out only the rows the
+  list shows, and nothing else it draws walks the entries, so it costs the same
+  for ten entries or a million: 160 by 50 cells, both panes on 100 000 files, a
+  seventh of them selected, draw in 0.18 ms with 374 allocations, where laying
+  out every row took 320 ms and 2.1 million. Reading that directory takes 430
+  ms, down from 710 ms with names lowered to compare, the rest the kernel's
+  lstat.
 - `fm [left [right]]`: each pane on the directory named, or on a file's with
   the cursor on it, else on the current one; arguments past the second are
   ignored. `~` takes the active pane home.

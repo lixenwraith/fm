@@ -647,20 +647,16 @@ func (a *app) viewMouse(ev terminal.Event) {
 // bytes as text or hex with a scrollbar, its image, or its statistics
 func (a *app) drawViewer(r tui.Region) {
 	v := a.view
-	border, title := th.border, th.titleIdle
-	if v.focused {
-		border, title = th.active, th.title
-	}
+	look := paneLook(v.focused && a.focus() == v.pane, false)
 	name := filepath.Base(v.path)
 	if v.hx != nil && v.hx.dirty() {
 		name += " +"
 	}
 	tag := " " + v.tag() + " "
-	inner := r.Pane(tui.PaneOpts{Title: tui.Truncate(name, max(1, r.W-tui.RuneLen(tag)-6)), Border: tui.LineRounded,
-		BorderFg: border, TitleFg: title, Bg: th.bg})
+	inner := r.Pane(tui.PaneOpts{Title: tui.Truncate(name, max(1, r.W-tui.RuneLen(tag)-6)), Border: tui.LineRounded, Theme: *look})
 	a.geom.box[v.pane] = r
 	if r.W > tui.RuneLen(tag)+8 {
-		r.Text(r.W-2-tui.RuneLen(tag), 0, tag, title, th.bg, terminal.AttrNone)
+		r.Text(r.W-2-tui.RuneLen(tag), 0, tag, look.Accent.Fg, th.bg, terminal.AttrNone)
 	}
 	if inner.W < 2 || inner.H < 1 {
 		return
@@ -686,7 +682,7 @@ func (a *app) drawViewer(r tui.Region) {
 			v.drawText(body)
 		}
 		o, total := v.scrollRange()
-		bar.ScrollBarStyled(0, o, body.H, total, tui.ScrollBarOpts{ThumbFg: border, TrackFg: th.border, HideIdle: true})
+		bar.ScrollBar(0, o, body.H, total, tui.ScrollBarOpts{HideIdle: true, Theme: *look})
 	}
 }
 
@@ -806,7 +802,7 @@ func (a *app) drawStats(r tui.Region, v *viewer) {
 	for k, name := range classNames {
 		share := float64(s.classes[k]) / float64(max(len(v.data), 1))
 		r.Text(0, y+k, name, th.dim, th.bg, terminal.AttrNone)
-		r.Progress(10, y+k, r.W-17, share, th.accent, th.border)
+		r.Progress(10, y+k, r.W-17, share, looks.share)
 		r.Text(r.W-6, y+k, fmt.Sprintf("%5.1f%%", share*100), th.fg, th.bg, terminal.AttrNone)
 	}
 	if v.partial {
@@ -820,10 +816,8 @@ func (a *app) drawViewStatus(r tui.Region) {
 	v := a.view
 	r.Fill(th.status)
 	if v.search != nil {
-		st := tui.DefaultTextFieldStyle()
-		st.TextBg, st.TextFg, st.PrefixFg, st.CursorBg, st.CursorFg = th.status, th.fg, th.accent, th.fg, th.status
-		r.TextField(v.search, tui.TextFieldOpts{Prefix: " search: ", Border: tui.LineNone, Focused: true, Style: st,
-			Placeholder: "text, or hex bytes as 0a1b"})
+		r.TextField(v.search, tui.TextFieldOpts{Prefix: " search: ", Border: tui.LineNone, Focused: true,
+			Placeholder: "text, or hex bytes as 0a1b", Theme: looks.base})
 		return
 	}
 	dim, val := tui.Style{Fg: th.dim}, tui.Style{Fg: th.fg}
@@ -861,9 +855,9 @@ func (a *app) drawViewStatus(r tui.Region) {
 	gw := 0
 	if total > 0 {
 		gw = min(20, r.W/5)
-		r.Gauge(r.W-gw-1, 0, gw, pos, max(total-1, 1), th.accent, th.status)
+		r.Gauge(r.W-gw-1, 0, gw, pos, max(total-1, 1), looks.gauge)
 	}
 	if len(secs) > 0 {
-		r.Sub(0, 0, r.W-gw-2, 1).StatusBar(0, secs, tui.BarOpts{Bg: th.status, Align: tui.BarAlignLeft, Separator: "  "})
+		r.Sub(0, 0, r.W-gw-2, 1).StatusBar(0, secs, tui.BarOpts{Align: tui.BarAlignLeft, Separator: "  ", Theme: looks.base})
 	}
 }
