@@ -3,10 +3,10 @@ module github.com/lixenwraith/fm
 go 1.27.5
 
 require (
-	github.com/lixenwraith/ascimage v0.1.5
+	github.com/lixenwraith/ascimage v0.1.9
 	github.com/lixenwraith/color v0.1.9
-	github.com/lixenwraith/terminal v0.13.0
-	github.com/lixenwraith/terminal/window v0.13.0
+	github.com/lixenwraith/terminal v0.15.0
+	github.com/lixenwraith/terminal/window v0.15.0
 )
 
 require (
