@@ -4,9 +4,9 @@ go 1.27.5
 
 require (
 	github.com/lixenwraith/ascimage v0.1.9
-	github.com/lixenwraith/color v0.1.9
-	github.com/lixenwraith/terminal v0.15.0
-	github.com/lixenwraith/terminal/window v0.15.0
+	github.com/lixenwraith/color v0.2.1
+	github.com/lixenwraith/terminal v0.30.1
+	github.com/lixenwraith/terminal/window v0.30.1
 )
 
 require (
